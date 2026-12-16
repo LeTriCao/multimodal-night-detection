@@ -1,0 +1,143 @@
+{
+  "exp_id": "A1_E02",
+  "exp_name": "Audio-Only + AV-ACS (FOA CRNN + BiGRU)",
+  "model_type": "audio_only",
+  "seed": 42,
+  "dummy_mode": false,
+  "scenarios": {
+    "clean": {
+      "f1": 0.6357329996480663,
+      "precision": 0.6555060963808786,
+      "recall": 0.6171178694523314,
+      "le_deg": 19.15741147563135,
+      "tp": 40644.0,
+      "fp": 21360.0,
+      "fn": 25217.0,
+      "matched_active_frames": 56444.0,
+      "total_frames": 115200.0,
+      "mean_w_video": 0.0,
+      "mean_w_audio": 1.0
+    },
+    "low_light": {
+      "f1": 0.6357329996480663,
+      "precision": 0.6555060963808786,
+      "recall": 0.6171178694523314,
+      "le_deg": 19.15741147563135,
+      "tp": 40644.0,
+      "fp": 21360.0,
+      "fn": 25217.0,
+      "matched_active_frames": 56444.0,
+      "total_frames": 115200.0,
+      "mean_w_video": 0.0,
+      "mean_w_audio": 1.0
+    },
+    "blur_occlusion": {
+      "f1": 0.6357329996480663,
+      "precision": 0.6555060963808786,
+      "recall": 0.6171178694523314,
+      "le_deg": 19.15741147563135,
+      "tp": 40644.0,
+      "fp": 21360.0,
+      "fn": 25217.0,
+      "matched_active_frames": 56444.0,
+      "total_frames": 115200.0,
+      "mean_w_video": 0.0,
+      "mean_w_audio": 1.0
+    },
+    "extreme": {
+      "f1": 0.5030624599387507,
+      "precision": 0.6080444186196655,
+      "recall": 0.42899439729126493,
+      "le_deg": 21.53464599664082,
+      "tp": 28254.0,
+      "fp": 18213.0,
+      "fn": 37607.0,
+      "matched_active_frames": 42535.0,
+      "total_frames": 115200.0,
+      "mean_w_video": 0.0,
+      "mean_w_audio": 1.0
+    }
+  },
+  "occlusion_sweep": {
+    "0.0": {
+      "f1": 0.6357329996480663,
+      "precision": 0.6555060963808786,
+      "recall": 0.6171178694523314,
+      "le_deg": 19.15741147563135,
+      "tp": 40644.0,
+      "fp": 21360.0,
+      "fn": 25217.0,
+      "matched_active_frames": 56444.0,
+      "total_frames": 115200.0,
+      "mean_w_video": 0.0,
+      "mean_w_audio": 1.0
+    },
+    "0.2": {
+      "f1": 0.6357329996480663,
+      "precision": 0.6555060963808786,
+      "recall": 0.6171178694523314,
+      "le_deg": 19.15741147563135,
+      "tp": 40644.0,
+      "fp": 21360.0,
+      "fn": 25217.0,
+      "matched_active_frames": 56444.0,
+      "total_frames": 115200.0,
+      "mean_w_video": 0.0,
+      "mean_w_audio": 1.0
+    },
+    "0.4": {
+      "f1": 0.6357329996480663,
+      "precision": 0.6555060963808786,
+      "recall": 0.6171178694523314,
+      "le_deg": 19.15741147563135,
+      "tp": 40644.0,
+      "fp": 21360.0,
+      "fn": 25217.0,
+      "matched_active_frames": 56444.0,
+      "total_frames": 115200.0,
+      "mean_w_video": 0.0,
+      "mean_w_audio": 1.0
+    },
+    "0.6": {
+      "f1": 0.6357329996480663,
+      "precision": 0.6555060963808786,
+      "recall": 0.6171178694523314,
+      "le_deg": 19.15741147563135,
+      "tp": 40644.0,
+      "fp": 21360.0,
+      "fn": 25217.0,
+      "matched_active_frames": 56444.0,
+      "total_frames": 115200.0,
+      "mean_w_video": 0.0,
+      "mean_w_audio": 1.0
+    },
+    "0.8": {
+      "f1": 0.6357329996480663,
+      "precision": 0.6555060963808786,
+      "recall": 0.6171178694523314,
+      "le_deg": 19.15741147563135,
+      "tp": 40644.0,
+      "fp": 21360.0,
+      "fn": 25217.0,
+      "matched_active_frames": 56444.0,
+      "total_frames": 115200.0,
+      "mean_w_video": 0.0,
+      "mean_w_audio": 1.0
+    },
+    "1.0": {
+      "f1": 0.6357329996480663,
+      "precision": 0.6555060963808786,
+      "recall": 0.6171178694523314,
+      "le_deg": 19.15741147563135,
+      "tp": 40644.0,
+      "fp": 21360.0,
+      "fn": 25217.0,
+      "matched_active_frames": 56444.0,
+      "total_frames": 115200.0,
+      "mean_w_video": 0.0,
+      "mean_w_audio": 1.0
+    }
+  },
+  "fps": 48950.695941092985,
+  "markdown_row": "| `A1_E02` | Audio-Only + AV-ACS (FOA CRNN + BiGRU) | 63.6% / 19.2\u00b0 | 63.6% / 19.2\u00b0 | 63.6% / 19.2\u00b0 | 50.3% / 21.5\u00b0 | 48950.7 | `configs/q2_a1_audio.yaml` |"
+}
