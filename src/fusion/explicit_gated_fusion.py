@@ -1,17 +1,18 @@
 """Explicit Quality-Biased Temperature-Scaled Gated Fusion (Phase A1.2).
 
-Addresses the soft-gate leakage bottleneck of v1 `QualityAwareGatedFusion` (where `w_video`
-floored near 0.29 even when `q_video ~ 0.02`) via:
+Addresses both root causes of v1 soft-gate leakage (`w_video ~ 0.29` under `q_video ~ 0.02`):
+    1. Dedicated modality alignment projections (`v_align`, `a_align`: LayerNorm + Linear)
+       map independently warm-started Video (`E01`) and Audio (`A1_E02`) embeddings into a
+       shared 256-dim latent coordinate system before gated summation.
+    2. Explicit log-quality logit bias with bounded positive gain `alpha in [0.5, 6.0]` and
+       bounded temperature `tau in [0.2, 2.0]`:
 
-    g_tilde_m = g_m(f_v, f_a) + alpha * log(q_m + eps)
-    [w_v, w_a] = Softmax([g_tilde_v, g_tilde_a] / tau)
+           g_tilde_m = g_m(f_v_aligned, f_a_aligned) + alpha * log(clamp(q_m, 1e-4, 1.0))
+           [w_v, w_a] = Softmax([g_tilde_v, g_tilde_a] / tau)
 
-with strictly positive learnable `alpha > 0` (init 2.0), strictly bounded learnable
-temperature `tau in [0.2, 2.0]` (init 1.0), and a differentiable audio-healthy visual-collapse
-failover shortcut when `q_v < 0.1` and `q_a > 0.5` so visual corruption never degrades
-predictions below the Audio-Only lower bound.
-
-Also exposes an optional `attack_prob [B, T, 1]` input for Phase B1 Self-Healing Failover.
+    3. Differentiable audio-healthy visual-collapse failover shortcut when `q_v < 0.1` and
+       `q_a > 0.5` (plus optional `attack_prob [B, T, 1]` hook for Phase B1 Self-Healing
+       Failover), preventing visual degradation from ever dropping below Audio-Only.
 """
 
 from __future__ import annotations
@@ -35,7 +36,7 @@ def _inv_sigmoid_bounded(val: float, low: float, high: float) -> float:
 
 
 class ExplicitQualityBiasedGatedFusion(nn.Module):
-    """Explicit quality-biased temperature-scaled fusion with visual-collapse failover."""
+    """Feature-aligned explicit quality-biased temperature-scaled fusion with failover."""
 
     def __init__(
         self,
@@ -43,7 +44,9 @@ class ExplicitQualityBiasedGatedFusion(nn.Module):
         gate_hidden_dim: int = 128,
         dropout: float = 0.2,
         alpha_init: float = 2.0,
-        tau_init: float = 1.0,
+        alpha_min: float = 0.5,
+        alpha_max: float = 6.0,
+        tau_init: float = 0.7,
         tau_min: float = 0.2,
         tau_max: float = 2.0,
         max_mlp_logit: float = 3.0,
@@ -54,6 +57,8 @@ class ExplicitQualityBiasedGatedFusion(nn.Module):
     ) -> None:
         super().__init__()
         self.feature_dim = int(feature_dim)
+        self.alpha_min = float(alpha_min)
+        self.alpha_max = float(alpha_max)
         self.tau_min = float(tau_min)
         self.tau_max = float(tau_max)
         self.max_mlp_logit = float(max_mlp_logit)
@@ -62,18 +67,28 @@ class ExplicitQualityBiasedGatedFusion(nn.Module):
         self.audio_healthy_threshold = float(audio_healthy_threshold)
         self.eps = float(eps)
 
-        gate_in_dim = self.feature_dim * 2 + 2
+        # Modality alignment layers synchronize independently warm-started latent spaces
+        self.v_align = nn.Sequential(
+            nn.LayerNorm(self.feature_dim),
+            nn.Linear(self.feature_dim, self.feature_dim),
+        )
+        self.a_align = nn.Sequential(
+            nn.LayerNorm(self.feature_dim),
+            nn.Linear(self.feature_dim, self.feature_dim),
+        )
+
+        # Gate MLP takes aligned feature pairs; quality enters explicitly via alpha * log(q)
         self.gate_mlp = nn.Sequential(
-            nn.Linear(gate_in_dim, int(gate_hidden_dim)),
+            nn.Linear(self.feature_dim * 2, int(gate_hidden_dim)),
             nn.LayerNorm(int(gate_hidden_dim)),
             nn.ReLU(inplace=True),
             nn.Dropout(p=dropout),
             nn.Linear(int(gate_hidden_dim), 2),
         )
 
-        # Strictly positive learnable log-quality bias multiplier alpha > 0
+        # Learnable positive quality gain alpha in [alpha_min, alpha_max]
         self.alpha_raw = nn.Parameter(torch.tensor(_inv_softplus(alpha_init), dtype=torch.float32))
-        # Strictly bounded learnable temperature tau in [tau_min, tau_max]
+        # Learnable bounded softmax temperature tau in [tau_min, tau_max]
         self.tau_raw = nn.Parameter(
             torch.tensor(_inv_sigmoid_bounded(tau_init, tau_min, tau_max), dtype=torch.float32)
         )
@@ -89,7 +104,7 @@ class ExplicitQualityBiasedGatedFusion(nn.Module):
 
     @property
     def alpha(self) -> torch.Tensor:
-        return F.softplus(self.alpha_raw)
+        return F.softplus(self.alpha_raw).clamp(min=self.alpha_min, max=self.alpha_max)
 
     @property
     def tau(self) -> torch.Tensor:
@@ -103,7 +118,9 @@ class ExplicitQualityBiasedGatedFusion(nn.Module):
             gate_hidden_dim=int(f_cfg.get("gate_hidden_dim", 128)),
             dropout=float(f_cfg.get("dropout", 0.2)),
             alpha_init=float(f_cfg.get("alpha_init", 2.0)),
-            tau_init=float(f_cfg.get("tau_init", 1.0)),
+            alpha_min=float(f_cfg.get("alpha_min", 0.5)),
+            alpha_max=float(f_cfg.get("alpha_max", 6.0)),
+            tau_init=float(f_cfg.get("tau_init", 0.7)),
             tau_min=float(f_cfg.get("tau_min", 0.2)),
             tau_max=float(f_cfg.get("tau_max", 2.0)),
             max_mlp_logit=float(f_cfg.get("max_mlp_logit", 3.0)),
@@ -119,12 +136,12 @@ class ExplicitQualityBiasedGatedFusion(nn.Module):
         audio_out: Dict[str, torch.Tensor],
         attack_prob: Optional[torch.Tensor] = None,
     ) -> Dict[str, torch.Tensor]:
-        feat_v = video_out["features"]  # [B, T, 256]
-        feat_a = audio_out["features"]  # [B, T, 256]
+        feat_v = self.v_align(video_out["features"])  # [B, T, 256]
+        feat_a = self.a_align(audio_out["features"])  # [B, T, 256]
         qual_v = video_out["quality"]  # [B, T, 1]
         qual_a = audio_out["quality"]  # [B, T, 1]
 
-        gate_in = torch.cat([feat_v, feat_a, qual_v, qual_a], dim=-1)  # [B, T, 514]
+        gate_in = torch.cat([feat_v, feat_a], dim=-1)  # [B, T, 512]
         raw_mlp = self.gate_mlp(gate_in)
 
         # Compute log-quality bias, temperature softmax, and failover mask in float32 (AMP-safe)

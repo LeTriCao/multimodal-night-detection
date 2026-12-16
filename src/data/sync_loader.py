@@ -16,6 +16,8 @@ from __future__ import annotations
 import copy
 import csv
 import math
+import random
+import re
 import wave
 from collections import OrderedDict
 from pathlib import Path
@@ -304,6 +306,7 @@ class SyncDataset(Dataset):
         self.load_video = bool(load_video)
         self.load_audio = bool(load_audio)
         self.use_av_acs = bool(ds_cfg.get("use_av_acs", False)) and (self.split == "train")
+        self.internal_val_ratio = float(ds_cfg.get("internal_val_ratio", 0.0))
 
         self.dummy_mode = (
             bool(dummy_mode)
@@ -375,9 +378,10 @@ class SyncDataset(Dataset):
         audio_root = root_dir / ds_cfg.get("audio_dir", "foa_dev")
         meta_root = root_dir / ds_cfg.get("metadata_dir", "metadata_dev")
 
+        use_internal_split = self.internal_val_ratio > 0.0 and self.split in ("train", "internal_val")
         prefixes = (
             ds_cfg.get("train_split_prefixes", ["dev-train"])
-            if self.split == "train"
+            if (self.split == "train" or use_internal_split)
             else ds_cfg.get("val_split_prefixes", ["dev-test"])
         )
 
@@ -420,6 +424,26 @@ class SyncDataset(Dataset):
                 f"No matched STARSS23 recordings found for split='{self.split}' "
                 f"(prefixes={prefixes}) under '{root_dir}'."
             )
+
+        # Optional room-disjoint holdout from dev-train to keep dev-test unseen during model selection
+        if use_internal_split:
+            room_groups: Dict[str, List[str]] = {}
+            for cid in common_ids:
+                m = re.search(r"room\d+", cid.lower())
+                room_key = m.group(0) if m else cid
+                room_groups.setdefault(room_key, []).append(cid)
+
+            sorted_rooms = sorted(room_groups.keys())
+            n_val_rooms = max(1, int(round(len(sorted_rooms) * self.internal_val_ratio)))
+            if len(sorted_rooms) > 1 and n_val_rooms < len(sorted_rooms):
+                rng_split = random.Random(self.seed)
+                shuffled_rooms = list(sorted_rooms)
+                rng_split.shuffle(shuffled_rooms)
+                val_rooms = set(shuffled_rooms[:n_val_rooms])
+                if self.split == "internal_val":
+                    common_ids = sorted(cid for r in val_rooms for cid in room_groups[r])
+                else:
+                    common_ids = sorted(cid for r in sorted_rooms if r not in val_rooms for cid in room_groups[r])
 
         for clip_id in common_ids:
             wav_path = audio_map[clip_id]
@@ -668,6 +692,14 @@ class SyncDataset(Dataset):
         return self._get_real_item(idx)
 
 
+def _seed_worker(worker_id: int) -> None:
+    """Deterministic worker seeding for Windows `spawn` DataLoader reproducibility (incl. AV-ACS)."""
+    worker_seed = torch.initial_seed() % (2**32)
+    np.random.seed(worker_seed)
+    random.seed(worker_seed)
+    torch.manual_seed(worker_seed)
+
+
 def build_dataloaders(
     cfg: Dict[str, Any],
     dummy_mode: Optional[bool] = None,
@@ -687,6 +719,9 @@ def build_dataloaders(
     load_video = model_type != "audio_only"
     load_audio = model_type != "video_only"
 
+    internal_val_ratio = float(cfg.get("dataset", {}).get("internal_val_ratio", 0.0))
+    val_split = "internal_val" if (not use_dummy and internal_val_ratio > 0.0) else "val"
+
     train_ds = SyncDataset(
         cfg=cfg,
         split="train",
@@ -698,7 +733,7 @@ def build_dataloaders(
     )
     val_ds = SyncDataset(
         cfg=cfg,
-        split="val",
+        split=val_split,
         degradation_mode=val_degradation or str(train_cfg.get("val_degradation", "clean")),
         dummy_mode=use_dummy,
         deterministic_degradation=True,
@@ -715,6 +750,7 @@ def build_dataloaders(
         batch_size=batch_size,
         shuffle=True,
         num_workers=num_workers,
+        worker_init_fn=_seed_worker if num_workers > 0 else None,
         pin_memory=False,
         persistent_workers=False,
         drop_last=False,

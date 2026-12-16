@@ -28,7 +28,9 @@ model:
     gate_hidden_dim: 128
     dropout: 0.2
     alpha_init: 2.0
-    tau_init: 1.0
+    alpha_min: 0.5
+    alpha_max: 6.0
+    tau_init: 0.7
     tau_min: 0.2
     tau_max: 2.0
     max_mlp_logit: 3.0

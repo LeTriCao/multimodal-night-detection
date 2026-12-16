@@ -109,19 +109,47 @@ def _apply_branch_freeze(
     model: MultimodalSystem,
     freeze_audio: bool = False,
     freeze_video: bool = False,
+    keep_quality_head_trainable: bool = True,
 ) -> None:
-    """Toggle `requires_grad` and BatchNorm eval mode for staged warm-start freezing."""
+    """Toggle `requires_grad` and BatchNorm eval mode for staged warm-start freezing.
+
+    Keeps `quality_head` trainable by default when a branch is frozen so unimodal
+    warm-start checkpoints (trained without ModalityDropout) immediately calibrate
+    their quality estimator on degraded inputs from Epoch 1.
+    """
     if model.audio_encoder is not None:
-        for p in model.audio_encoder.parameters():
-            p.requires_grad = not freeze_audio
+        for name, p in model.audio_encoder.named_parameters():
+            if keep_quality_head_trainable and name.startswith("quality_head."):
+                p.requires_grad = True
+            else:
+                p.requires_grad = not freeze_audio
         if freeze_audio:
-            model.audio_encoder.eval()
+            if hasattr(model.audio_encoder, "conv_blocks"):
+                model.audio_encoder.conv_blocks.eval()
+            if hasattr(model.audio_encoder, "gru"):
+                model.audio_encoder.gru.eval()
+            if hasattr(model.audio_encoder, "pred_head"):
+                model.audio_encoder.pred_head.eval()
+            if keep_quality_head_trainable and hasattr(model.audio_encoder, "quality_head"):
+                model.audio_encoder.quality_head.train()
 
     if model.video_encoder is not None:
-        for p in model.video_encoder.parameters():
-            p.requires_grad = not freeze_video
+        for name, p in model.video_encoder.named_parameters():
+            if keep_quality_head_trainable and name.startswith("quality_head."):
+                p.requires_grad = True
+            else:
+                p.requires_grad = not freeze_video
         if freeze_video:
-            model.video_encoder.eval()
+            if hasattr(model.video_encoder, "backbone"):
+                model.video_encoder.backbone.eval()
+            if hasattr(model.video_encoder, "spatial_reducer"):
+                model.video_encoder.spatial_reducer.eval()
+            if hasattr(model.video_encoder, "gru"):
+                model.video_encoder.gru.eval()
+            if hasattr(model.video_encoder, "pred_head"):
+                model.video_encoder.pred_head.eval()
+            if keep_quality_head_trainable and hasattr(model.video_encoder, "quality_head"):
+                model.video_encoder.quality_head.train()
 
 
 def train_one_epoch(

@@ -46,16 +46,21 @@ def _build_spherical_coord_grid(height: int = 7, width: int = 7) -> torch.Tensor
 def _compute_visual_quality_cues(video: torch.Tensor) -> torch.Tensor:
     """Compute lightweight differentiable per-frame brightness, contrast, and sharpness cues.
 
+    Restricts cue extraction strictly to the first 3 RGB channels (`video[:, :, :3]`) so
+    extra auxiliary channels (e.g., Person Prior / Motion maps in Phase A2) never skew
+    photometric quality cues.
+
     Args:
-        video: FloatTensor [B, T, 3, H, W] (ImageNet-normalized).
+        video: FloatTensor [B, T, C, H, W] with RGB in channels 0..2 (ImageNet-normalized).
 
     Returns:
         FloatTensor [B, T, 3] containing [mean_intensity, std_intensity, mean_spatial_gradient].
     """
-    mean_val = video.mean(dim=(2, 3, 4), keepdim=False)  # [B, T]
-    std_val = video.std(dim=(2, 3, 4), keepdim=False)  # [B, T]
-    dx = (video[..., :, 1:] - video[..., :, :-1]).abs().mean(dim=(2, 3, 4))
-    dy = (video[..., 1:, :] - video[..., :-1, :]).abs().mean(dim=(2, 3, 4))
+    rgb = video[:, :, :3]
+    mean_val = rgb.mean(dim=(2, 3, 4), keepdim=False)  # [B, T]
+    std_val = rgb.std(dim=(2, 3, 4), keepdim=False)  # [B, T]
+    dx = (rgb[..., :, 1:] - rgb[..., :, :-1]).abs().mean(dim=(2, 3, 4))
+    dy = (rgb[..., 1:, :] - rgb[..., :-1, :]).abs().mean(dim=(2, 3, 4))
     grad_energy = 0.5 * (dx + dy)  # [B, T]
     return torch.stack([mean_val, std_val, grad_energy], dim=-1)
 

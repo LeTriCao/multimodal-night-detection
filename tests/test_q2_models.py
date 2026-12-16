@@ -1,4 +1,4 @@
-"""Unit tests for Phase A1 Q2 upgrades: Explicit Quality-Biased Gated Fusion & Warm-Start."""
+"""Unit tests for Phase A1 Q2 upgrades: Explicit Quality-Biased Gated Fusion, Warm-Start & RGB cues."""
 
 from __future__ import annotations
 
@@ -9,16 +9,19 @@ import torch
 
 from src.data.sync_loader import load_config
 from src.fusion import ExplicitQualityBiasedGatedFusion, build_model
+from src.modalities.video_encoder import _compute_visual_quality_cues
 from src.train import run_training
 
 
 def test_explicit_quality_biased_gate_suppresses_corrupted_video_and_preserves_audio() -> None:
-    """When q_v drops to 0.02 with healthy q_a=0.95, w_v must drop << 0.08 and match audio pred."""
+    """When q_v drops to 0.02 with healthy q_a=0.99, w_v must drop << 0.05 and match audio pred."""
     torch.manual_seed(42)
     fusion = ExplicitQualityBiasedGatedFusion(
         feature_dim=256,
         alpha_init=2.0,
-        tau_init=1.0,
+        alpha_min=0.5,
+        alpha_max=6.0,
+        tau_init=0.7,
         tau_min=0.2,
         tau_max=2.0,
     )
@@ -40,10 +43,10 @@ def test_explicit_quality_biased_gate_suppresses_corrupted_video_and_preserves_a
     assert torch.allclose(out_clean["weights"].sum(dim=-1), torch.ones(bsz, t_steps), atol=1e-5)
     assert float(out_clean["failover_mask"].mean().item()) < 0.01
 
-    # Case 2: Collapsed video (q_v=0.02) + healthy audio (q_a=0.95) -> w_v < 0.01 & pred ~ pred_a
+    # Case 2: Collapsed video (q_v=0.02) + healthy audio (q_a=0.99) -> w_v < 0.01 & pred ~ pred_a
     out_blur = fusion(
         {"features": feat_v, "pred": pred_v, "quality": torch.full((bsz, t_steps, 1), 0.02)},
-        {"features": feat_a, "pred": pred_a, "quality": torch.full((bsz, t_steps, 1), 0.95)},
+        {"features": feat_a, "pred": pred_a, "quality": torch.full((bsz, t_steps, 1), 0.99)},
     )
     mean_wv_blur = float(out_blur["weights"][..., 0].mean().item())
     assert mean_wv_blur < 0.01, f"Expected w_v < 0.01 under video collapse, got {mean_wv_blur:.4f}"
@@ -60,12 +63,12 @@ def test_explicit_quality_biased_gate_suppresses_corrupted_video_and_preserves_a
     assert torch.allclose(out_attack["pred"], pred_a, atol=1e-5)
 
     # Parameter bounds check
-    assert float(fusion.alpha.item()) > 0.0
+    assert 0.5 <= float(fusion.alpha.item()) <= 6.0
     assert 0.2 <= float(fusion.tau.item()) <= 2.0
 
 
 def test_explicit_gated_fusion_end_to_end_backward_and_grad_flow() -> None:
-    """build_model with `explicit_gated_fusion` must forward & backprop cleanly into alpha/tau."""
+    """build_model with `explicit_gated_fusion` must forward & backprop into v_align, a_align, alpha, tau."""
     cfg = copy.deepcopy(load_config("configs/q2_a1_gated.yaml"))
     cfg["model"]["video"]["pretrained"] = False
 
@@ -82,11 +85,14 @@ def test_explicit_gated_fusion_end_to_end_backward_and_grad_flow() -> None:
     loss.backward()
     assert model.fusion_module.alpha_raw.grad is not None
     assert model.fusion_module.tau_raw.grad is not None
+    assert model.fusion_module.v_align[1].weight.grad is not None
+    assert model.fusion_module.a_align[1].weight.grad is not None
 
 
-def test_two_stage_warm_start_freezes_audio_then_unfreezes_and_resumes(tmp_path: Path) -> None:
-    """Verify warm-start loading, exact freezing during stage 1, unfreezing in stage 2, and resume."""
-    # Step 1: Create a tiny dummy pretrained audio checkpoint
+def test_two_stage_warm_start_freezes_backbone_keeps_quality_head_trainable_and_resumes(
+    tmp_path: Path,
+) -> None:
+    """Stage 1 freezes audio backbone bit-identically while keeping audio quality_head trainable."""
     a_cfg = copy.deepcopy(load_config("configs/q2_a1_audio.yaml"))
     a_cfg["dataset"]["dummy_num_train"] = 8
     a_cfg["dataset"]["dummy_num_val"] = 4
@@ -99,14 +105,20 @@ def test_two_stage_warm_start_freezes_audio_then_unfreezes_and_resumes(tmp_path:
     assert audio_ckpt_path.exists()
 
     a_loaded = torch.load(audio_ckpt_path, map_location="cpu", weights_only=False)
-    audio_weight_key = next(
+    backbone_key = next(
         k
         for k, v in a_loaded["model_state_dict"].items()
-        if k.startswith("audio_encoder.") and k.endswith(".weight") and v.is_floating_point()
+        if k.startswith("audio_encoder.conv_blocks.") and k.endswith(".weight") and v.is_floating_point()
     )
-    ref_audio_w = a_loaded["model_state_dict"][audio_weight_key].clone()
+    qhead_key = next(
+        k
+        for k, v in a_loaded["model_state_dict"].items()
+        if k.startswith("audio_encoder.quality_head.") and k.endswith(".weight") and v.is_floating_point()
+    )
+    ref_backbone_w = a_loaded["model_state_dict"][backbone_key].clone()
+    ref_qhead_w = a_loaded["model_state_dict"][qhead_key].clone()
 
-    # Step 2: Run 1 epoch of fusion with freeze_audio_epochs=1 -> audio weights MUST stay bit-identical
+    # Stage 1 (epoch 1 frozen): backbone stays bit-identical, quality_head DOES update
     f_cfg = copy.deepcopy(load_config("configs/q2_a1_gated.yaml"))
     f_cfg["dataset"]["dummy_num_train"] = 8
     f_cfg["dataset"]["dummy_num_val"] = 4
@@ -123,13 +135,30 @@ def test_two_stage_warm_start_freezes_audio_then_unfreezes_and_resumes(tmp_path:
     }
     f_sum_1 = run_training(f_cfg, dummy_mode=True, device=torch.device("cpu"))
     stage1_ckpt = torch.load(f_sum_1["last_checkpoint"], map_location="cpu", weights_only=False)
-    w_after_stage1 = stage1_ckpt["model_state_dict"][audio_weight_key]
-    assert torch.equal(w_after_stage1, ref_audio_w), "Audio encoder weights changed while frozen!"
+    assert torch.equal(
+        stage1_ckpt["model_state_dict"][backbone_key], ref_backbone_w
+    ), "Audio backbone weights changed while frozen!"
+    assert not torch.equal(
+        stage1_ckpt["model_state_dict"][qhead_key], ref_qhead_w
+    ), "Audio quality_head stayed frozen during Stage 1!"
 
-    # Step 3: Resume for epoch 2 (audio unfrozen) -> audio weights MUST now update cleanly
+    # Stage 2 (epoch 2 unfrozen via --resume): audio backbone MUST now update cleanly
     f_cfg["training"]["epochs"] = 2
     f_sum_2 = run_training(f_cfg, dummy_mode=True, device=torch.device("cpu"), resume=True)
     stage2_ckpt = torch.load(f_sum_2["last_checkpoint"], map_location="cpu", weights_only=False)
-    w_after_stage2 = stage2_ckpt["model_state_dict"][audio_weight_key]
-    assert not torch.equal(w_after_stage2, ref_audio_w), "Audio encoder weights did not update after unfreezing!"
+    assert not torch.equal(
+        stage2_ckpt["model_state_dict"][backbone_key], ref_backbone_w
+    ), "Audio backbone weights did not update after unfreezing!"
     assert len(f_sum_2["history"]) == 2
+
+
+def test_visual_quality_cues_ignore_extra_non_rgb_channels() -> None:
+    """Visual quality cues must depend strictly on RGB channels 0..2 even for 5-ch Phase A2 inputs."""
+    rgb = torch.randn(2, 20, 3, 32, 32)
+    extra = torch.randn(2, 20, 2, 32, 32) * 100.0
+    vid_5ch = torch.cat([rgb, extra], dim=2)
+    assert torch.allclose(
+        _compute_visual_quality_cues(rgb),
+        _compute_visual_quality_cues(vid_5ch),
+        atol=1e-6,
+    )
