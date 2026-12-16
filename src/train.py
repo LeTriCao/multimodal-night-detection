@@ -26,7 +26,7 @@ from tqdm import tqdm
 
 from src.data.sync_loader import build_dataloaders, load_config
 from src.evaluate import evaluate_all_scenarios, evaluate_loader
-from src.fusion import MultimodalSystem, build_model
+from src.fusion import VALID_MODEL_TYPES, MultimodalSystem, build_model
 from src.losses import ModalityDropout, MultimodalACCDOALoss
 
 
@@ -38,6 +38,90 @@ def set_seed(seed: int = 42) -> None:
     if torch.cuda.is_available():
         torch.cuda.manual_seed(seed)
         torch.cuda.manual_seed_all(seed)
+
+
+def _load_branch_warm_start(
+    model: MultimodalSystem,
+    warm_cfg: Dict[str, Any],
+    device: torch.device,
+) -> None:
+    """Optionally warm-start audio_encoder and/or video_encoder from pretrained checkpoints."""
+    if not warm_cfg:
+        return
+
+    for branch_name, ckpt_key in (("audio_encoder", "audio_checkpoint"), ("video_encoder", "video_checkpoint")):
+        ckpt_path_str = warm_cfg.get(ckpt_key)
+        branch_mod = getattr(model, branch_name, None)
+        if not ckpt_path_str or branch_mod is None:
+            continue
+        ckpt_path = Path(ckpt_path_str)
+        if not ckpt_path.exists():
+            raise FileNotFoundError(f"Warm-start checkpoint for {branch_name} not found: {ckpt_path}")
+
+        ckpt = torch.load(ckpt_path, map_location=device, weights_only=False)
+        sd = ckpt.get("model_state_dict", ckpt)
+        prefix = f"{branch_name}."
+        sub_sd = {k[len(prefix) :]: v for k, v in sd.items() if k.startswith(prefix)}
+        if not sub_sd:
+            raise ValueError(f"No '{prefix}*' weights found in warm-start checkpoint: {ckpt_path}")
+        branch_mod.load_state_dict(sub_sd, strict=True)
+        print(f"[WARM-START] Loaded {branch_name} ({len(sub_sd)} tensors) from {ckpt_path}")
+
+
+def _build_optimizer(model: MultimodalSystem, train_cfg: Dict[str, Any]) -> torch.optim.Optimizer:
+    """Build AdamW optimizer with optional per-branch differential learning rates."""
+    base_lr = float(train_cfg.get("learning_rate", 3e-4))
+    weight_decay = float(train_cfg.get("weight_decay", 1e-4))
+    has_diff_lr = any(k in train_cfg for k in ("lr_audio", "lr_video", "lr_fusion"))
+
+    if not has_diff_lr:
+        return torch.optim.AdamW(
+            list(model.parameters()),
+            lr=base_lr,
+            weight_decay=weight_decay,
+        )
+
+    lr_audio = float(train_cfg.get("lr_audio", base_lr))
+    lr_video = float(train_cfg.get("lr_video", base_lr))
+    lr_fusion = float(train_cfg.get("lr_fusion", base_lr))
+
+    param_groups = []
+    assigned_ids = set()
+
+    if model.audio_encoder is not None:
+        a_params = list(model.audio_encoder.parameters())
+        assigned_ids.update(id(p) for p in a_params)
+        param_groups.append({"params": a_params, "lr": lr_audio, "name": "audio_encoder"})
+
+    if model.video_encoder is not None:
+        v_params = list(model.video_encoder.parameters())
+        assigned_ids.update(id(p) for p in v_params)
+        param_groups.append({"params": v_params, "lr": lr_video, "name": "video_encoder"})
+
+    rest_params = [p for p in model.parameters() if id(p) not in assigned_ids]
+    if rest_params:
+        param_groups.append({"params": rest_params, "lr": lr_fusion, "name": "fusion_module"})
+
+    return torch.optim.AdamW(param_groups, lr=base_lr, weight_decay=weight_decay)
+
+
+def _apply_branch_freeze(
+    model: MultimodalSystem,
+    freeze_audio: bool = False,
+    freeze_video: bool = False,
+) -> None:
+    """Toggle `requires_grad` and BatchNorm eval mode for staged warm-start freezing."""
+    if model.audio_encoder is not None:
+        for p in model.audio_encoder.parameters():
+            p.requires_grad = not freeze_audio
+        if freeze_audio:
+            model.audio_encoder.eval()
+
+    if model.video_encoder is not None:
+        for p in model.video_encoder.parameters():
+            p.requires_grad = not freeze_video
+        if freeze_video:
+            model.video_encoder.eval()
 
 
 def train_one_epoch(
@@ -52,9 +136,12 @@ def train_one_epoch(
     grad_clip_norm: float = 1.0,
     epoch: int = 1,
     show_progress: bool = False,
+    freeze_audio: bool = False,
+    freeze_video: bool = False,
 ) -> Dict[str, float]:
     """Run one training epoch and return mean loss breakdown."""
     model.train()
+    _apply_branch_freeze(model, freeze_audio=freeze_audio, freeze_video=freeze_video)
     totals = {
         "loss_total": 0.0,
         "loss_fused": 0.0,
@@ -94,13 +181,17 @@ def train_one_epoch(
             scaler.scale(loss).backward()
             if grad_clip_norm > 0.0:
                 scaler.unscale_(optimizer)
-                torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=grad_clip_norm)
+                trainable = [p for p in model.parameters() if p.requires_grad and p.grad is not None]
+                if trainable:
+                    torch.nn.utils.clip_grad_norm_(trainable, max_norm=grad_clip_norm)
             scaler.step(optimizer)
             scaler.update()
         else:
             loss.backward()
             if grad_clip_norm > 0.0:
-                torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=grad_clip_norm)
+                trainable = [p for p in model.parameters() if p.requires_grad and p.grad is not None]
+                if trainable:
+                    torch.nn.utils.clip_grad_norm_(trainable, max_norm=grad_clip_norm)
             optimizer.step()
 
         for k in totals:
@@ -137,10 +228,11 @@ def run_training(
     train_cfg = cfg.get("training", {})
     eval_cfg = cfg.get("evaluation", {})
     epochs = int(train_cfg.get("epochs", 30))
-    lr = float(train_cfg.get("learning_rate", 3e-4))
-    weight_decay = float(train_cfg.get("weight_decay", 1e-4))
     grad_clip = float(train_cfg.get("grad_clip_norm", 1.0))
     use_amp = bool(train_cfg.get("amp", True)) and device.type == "cuda"
+    warm_cfg = train_cfg.get("warm_start", {}) or {}
+    freeze_audio_epochs = int(warm_cfg.get("freeze_audio_epochs", 0))
+    freeze_video_epochs = int(warm_cfg.get("freeze_video_epochs", 0))
 
     ckpt_dir = Path(train_cfg.get("checkpoint_dir", f"checkpoints/{cfg.get('exp_id', 'exp')}"))
     ckpt_dir.mkdir(parents=True, exist_ok=True)
@@ -153,25 +245,31 @@ def run_training(
     criterion = MultimodalACCDOALoss.from_config(cfg)
     modality_dropout = ModalityDropout(cfg)
 
-    optimizer = torch.optim.AdamW(
-        [p for p in model.parameters() if p.requires_grad],
-        lr=lr,
-        weight_decay=weight_decay,
+    is_resuming = bool(resume and last_path.exists())
+    if not is_resuming:
+        _load_branch_warm_start(model, warm_cfg, device=device)
+
+    optimizer = _build_optimizer(model, train_cfg)
+    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
+        optimizer, T_max=max(1, epochs), eta_min=1e-6
     )
-    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=max(1, epochs))
     scaler = torch.amp.GradScaler(device.type, enabled=use_amp)
 
     start_epoch = 1
     best_score: Tuple[float, float] = (-1.0, -180.0)  # (val_f1, -val_le_deg)
     history = []
 
-    if resume and last_path.exists():
+    if is_resuming:
         ckpt_resume = torch.load(last_path, map_location=device, weights_only=False)
         model.load_state_dict(ckpt_resume["model_state_dict"])
         if "optimizer_state_dict" in ckpt_resume:
             optimizer.load_state_dict(ckpt_resume["optimizer_state_dict"])
         if "scheduler_state_dict" in ckpt_resume:
             scheduler.load_state_dict(ckpt_resume["scheduler_state_dict"])
+            if scheduler.T_max != max(1, epochs):
+                scheduler.T_max = max(1, epochs)
+                for pg, new_lr in zip(optimizer.param_groups, scheduler._get_closed_form_lr()):
+                    pg["lr"] = new_lr
         else:
             for _ in range(int(ckpt_resume.get("epoch", 0))):
                 scheduler.step()
@@ -197,6 +295,12 @@ def run_training(
     for epoch in range(start_epoch, epochs + 1):
         # Deterministic per-epoch seed ensures resumed runs match uninterrupted runs
         set_seed(seed + epoch * 1009)
+        freeze_audio = (freeze_audio_epochs > 0) and (epoch <= freeze_audio_epochs)
+        freeze_video = (freeze_video_epochs > 0) and (epoch <= freeze_video_epochs)
+        if freeze_audio_epochs > 0 and epoch == freeze_audio_epochs + 1:
+            print(f"[STAGE 2] Unfreezing audio_encoder at epoch {epoch:02d}/{epochs:02d}")
+        if freeze_video_epochs > 0 and epoch == freeze_video_epochs + 1:
+            print(f"[STAGE 2] Unfreezing video_encoder at epoch {epoch:02d}/{epochs:02d}")
         train_stats = train_one_epoch(
             model=model,
             loader=train_loader,
@@ -209,6 +313,8 @@ def run_training(
             grad_clip_norm=grad_clip,
             epoch=epoch,
             show_progress=show_progress,
+            freeze_audio=freeze_audio,
+            freeze_video=freeze_video,
         )
         scheduler.step()
 
@@ -286,15 +392,24 @@ def run_training(
     if eval_after_train:
         best_ckpt = torch.load(best_path, map_location=device, weights_only=False)
         model.load_state_dict(best_ckpt["model_state_dict"])
+        run_sweep = bool(eval_cfg.get("run_occlusion_sweep", False))
         eval_res = evaluate_all_scenarios(
             model=model,
             cfg=cfg,
             device=device,
             dummy_mode=dummy_mode,
+            run_occlusion_sweep=run_sweep,
             config_label=config_label,
             show_progress=show_progress,
         )
         summary["evaluation"] = eval_res
+        if not dummy_mode:
+            results_dir = Path(train_cfg.get("results_dir", "results"))
+            results_dir.mkdir(parents=True, exist_ok=True)
+            out_json = results_dir / f"{cfg.get('exp_id', 'exp')}_eval.json"
+            with out_json.open("w", encoding="utf-8") as f:
+                json.dump(eval_res, f, indent=2)
+            print(f"[EVAL] Saved metrics JSON to {out_json}")
         print("\n" + eval_res["markdown_row"])
 
     if device.type == "cuda":
@@ -322,7 +437,7 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         "--model-type",
         type=str,
         default=None,
-        choices=["video_only", "audio_only", "late_fusion", "concat_fusion", "gated_fusion"],
+        choices=list(VALID_MODEL_TYPES),
         help="Override model architecture.",
     )
     parser.add_argument("--epochs", type=int, default=None, help="Override number of training epochs.")

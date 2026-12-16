@@ -31,6 +31,7 @@ from src.data.audio_features import (
     load_foa_wav,
     synthesize_directional_foa_clip,
 )
+from src.data.av_acs import apply_av_acs
 from src.data.degradation import (
     DegradationTransform,
     normalize_imagenet,
@@ -302,6 +303,7 @@ class SyncDataset(Dataset):
         self.seed = int(cfg.get("seed", ds_cfg.get("seed", 42)))
         self.load_video = bool(load_video)
         self.load_audio = bool(load_audio)
+        self.use_av_acs = bool(ds_cfg.get("use_av_acs", False)) and (self.split == "train")
 
         self.dummy_mode = (
             bool(dummy_mode)
@@ -504,6 +506,14 @@ class SyncDataset(Dataset):
         )
         audio_feat = self.audio_extractor(waveform)
 
+        if self.use_av_acs:
+            video, audio_feat, target, pixel_uv, _ = apply_av_acs(
+                video=video,
+                audio=audio_feat,
+                target=target,
+                pixel_uv=pixel_uv,
+            )
+
         return {
             "video": video,
             "audio": audio_feat,
@@ -631,6 +641,14 @@ class SyncDataset(Dataset):
                 audio_feat = self.audio_extractor(waveform)
             else:
                 audio_feat = torch.zeros((1,), dtype=torch.float32)
+
+        if self.use_av_acs:
+            video, audio_feat, target, pixel_uv, _ = apply_av_acs(
+                video=video,
+                audio=audio_feat,
+                target=target,
+                pixel_uv=pixel_uv,
+            )
 
         return {
             "video": video,

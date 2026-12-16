@@ -1,0 +1,54 @@
+# Phase A1 Baseline: Audio-Only + 8-Way Synchronized AV-ACS (Fair clip_hop=1.0s Budget)
+exp_id: A1_E02
+exp_name: "Audio-Only + AV-ACS (FOA CRNN + BiGRU)"
+dataset_config: configs/dataset.yaml
+seed: 42
+
+dataset:
+  clip_hop_sec: 1.0
+  use_av_acs: true
+
+model:
+  type: audio_only
+  audio:
+    in_channels: 7
+    feature_dim: 256
+    gru_hidden: 128
+    gru_layers: 2
+    dropout: 0.2
+
+loss:
+  aux_branch_weight: 0.0
+  quality_loss_weight: 0.1
+  modality_dropout:
+    enabled: false
+    p_drop_video: 0.0
+    p_drop_audio: 0.0
+
+training:
+  epochs: 30
+  batch_size: 16
+  num_workers: 1
+  learning_rate: 5.0e-4
+  weight_decay: 1.0e-4
+  grad_clip_norm: 1.0
+  amp: true
+  train_degradation: clean
+  val_degradation: clean
+  checkpoint_dir: checkpoints/A1_E02
+  results_dir: results
+
+evaluation:
+  batch_size: 16
+  num_workers: 0
+  det_threshold: 0.5
+  ang_threshold_deg: 20.0
+  run_occlusion_sweep: true
+  scenarios:
+    - clean
+    - low_light
+    - blur_occlusion
+    - extreme
+  occlusion_sweep_ratios: [0.0, 0.2, 0.4, 0.6, 0.8, 1.0]
+  fps_warmup_batches: 3
+  fps_measure_batches: 20

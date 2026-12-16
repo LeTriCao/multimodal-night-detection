@@ -7,12 +7,20 @@ from typing import Any, Dict, Optional
 import torch
 import torch.nn as nn
 
+from src.fusion.explicit_gated_fusion import ExplicitQualityBiasedGatedFusion
 from src.fusion.gated_fusion import QualityAwareGatedFusion
 from src.fusion.late_fusion import ConcatFusion, LateFusion
 from src.modalities.audio_encoder import AudioEncoder
 from src.modalities.video_encoder import VideoEncoder
 
-VALID_MODEL_TYPES = ("video_only", "audio_only", "late_fusion", "concat_fusion", "gated_fusion")
+VALID_MODEL_TYPES = (
+    "video_only",
+    "audio_only",
+    "late_fusion",
+    "concat_fusion",
+    "gated_fusion",
+    "explicit_gated_fusion",
+)
 
 
 class MultimodalSystem(nn.Module):
@@ -98,6 +106,8 @@ def build_model(cfg: Dict[str, Any]) -> MultimodalSystem:
         fusion_mod = ConcatFusion.from_config(m_cfg)
     elif model_type == "gated_fusion":
         fusion_mod = QualityAwareGatedFusion.from_config(m_cfg)
+    elif model_type == "explicit_gated_fusion":
+        fusion_mod = ExplicitQualityBiasedGatedFusion.from_config(m_cfg)
 
     return MultimodalSystem(
         model_type=model_type,
@@ -111,6 +121,7 @@ __all__ = [
     "LateFusion",
     "ConcatFusion",
     "QualityAwareGatedFusion",
+    "ExplicitQualityBiasedGatedFusion",
     "MultimodalSystem",
     "VALID_MODEL_TYPES",
     "build_model",
