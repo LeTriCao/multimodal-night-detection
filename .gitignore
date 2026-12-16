@@ -1,0 +1,46 @@
+# Python bytecode & caches
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.uv_cache/
+/.cache/
+
+# Virtual environments
+.venv/
+venv/
+env/
+ENV/
+
+# IDE & OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+.github/modernize/
+
+# Dataset & Large Artifacts (STARSS23, checkpoints, logs, outputs)
+/data/
+*.zip
+*.tar.gz
+*.wav
+*.mp4
+/checkpoints/
+/results/*
+!/results/*.json
+/runs/
+/logs/
+/outputs/
+*.pt
+*.pth
+*.ckpt
+*.onnx
+
+# Local planning & academic reports (kept local only)
+/PLAN.md
+/PLAN_*.md
+/paper/
+/scripts/export_latex_tables.py

@@ -1,0 +1,32 @@
+{
+  "train": {
+    "num_recordings": 90,
+    "parsed_person_frames": 91276,
+    "estimated_total_frames": 147075,
+    "person_active_ratio": 0.6206085330613632,
+    "class_row_counts": {
+      "0": 44385,
+      "1": 49659,
+      "2": 849,
+      "4": 5375,
+      "6": 3319
+    },
+    "az_mean_deg": -8.618344362154344,
+    "el_mean_deg": -11.641702090363294
+  },
+  "val": {
+    "num_recordings": 78,
+    "parsed_person_frames": 65972,
+    "estimated_total_frames": 113869,
+    "person_active_ratio": 0.579367518815481,
+    "class_row_counts": {
+      "0": 27097,
+      "1": 39830,
+      "2": 705,
+      "4": 4029,
+      "6": 4629
+    },
+    "az_mean_deg": 7.113335960710605,
+    "el_mean_deg": -11.77496513672467
+  }
+}

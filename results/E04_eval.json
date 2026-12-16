@@ -1,0 +1,66 @@
+{
+  "exp_id": "E04",
+  "exp_name": "Quality-Aware Gated Fusion",
+  "model_type": "gated_fusion",
+  "seed": 42,
+  "dummy_mode": false,
+  "scenarios": {
+    "clean": {
+      "f1": 0.5274570452300368,
+      "precision": 0.565066532502906,
+      "recall": 0.49454153444375276,
+      "le_deg": 22.177643190063975,
+      "tp": 32571.0,
+      "fp": 25070.0,
+      "fn": 33290.0,
+      "matched_active_frames": 50811.0,
+      "total_frames": 115200.0,
+      "mean_w_video": 0.3950913746820556,
+      "mean_w_audio": 0.6049086240927378
+    },
+    "low_light": {
+      "f1": 0.5001440205294717,
+      "precision": 0.5882232168521332,
+      "recall": 0.4350070603240157,
+      "le_deg": 20.9694498378763,
+      "tp": 28650.0,
+      "fp": 20056.0,
+      "fn": 37211.0,
+      "matched_active_frames": 45333.0,
+      "total_frames": 115200.0,
+      "mean_w_video": 0.41636319720082815,
+      "mean_w_audio": 0.5836368038919237
+    },
+    "blur_occlusion": {
+      "f1": 0.45282793460081233,
+      "precision": 0.5169404017378767,
+      "recall": 0.4028636066868101,
+      "le_deg": 24.630762224179936,
+      "tp": 26533.0,
+      "fp": 24794.0,
+      "fn": 39328.0,
+      "matched_active_frames": 46445.0,
+      "total_frames": 115200.0,
+      "mean_w_video": 0.38673759516742495,
+      "mean_w_audio": 0.6132624044020971
+    },
+    "extreme": {
+      "f1": 0.3687150837988827,
+      "precision": 0.5200586137299897,
+      "recall": 0.2856014940556627,
+      "le_deg": 25.521461494746138,
+      "tp": 18810.0,
+      "fp": 17359.0,
+      "fn": 47051.0,
+      "matched_active_frames": 30788.0,
+      "total_frames": 115200.0,
+      "mean_w_video": 0.4009437425600158,
+      "mean_w_audio": 0.5990562599235111
+    }
+  },
+  "occlusion_sweep": {},
+  "fps": 2112.824428319998,
+  "markdown_row": "| `E04` | Quality-Aware Gated Fusion | 52.7% / 22.2\u00b0 | 50.0% / 21.0\u00b0 | 45.3% / 24.6\u00b0 | 36.9% / 25.5\u00b0 | 2112.8 | `configs/fusion.yaml` |",
+  "elapsed_sec": 9502.18,
+  "peak_vram_mib": 2207.1
+}

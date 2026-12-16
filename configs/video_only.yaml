@@ -1,0 +1,49 @@
+# Experiment E01: Video-Only Baseline (ResNet18 + BiGRU)
+exp_id: E01
+exp_name: "Video-Only (ResNet18 + BiGRU)"
+dataset_config: configs/dataset.yaml
+seed: 42
+
+model:
+  type: video_only
+  video:
+    pretrained: true
+    freeze_backbone: false
+    feature_dim: 256
+    gru_hidden: 128
+    gru_layers: 2
+    dropout: 0.2
+
+loss:
+  aux_branch_weight: 0.0
+  quality_loss_weight: 0.1
+  modality_dropout:
+    enabled: false
+    p_drop_video: 0.0
+    p_drop_audio: 0.0
+
+training:
+  epochs: 15
+  batch_size: 8
+  num_workers: 1
+  learning_rate: 3.0e-4
+  weight_decay: 1.0e-4
+  grad_clip_norm: 1.0
+  amp: true
+  train_degradation: clean
+  val_degradation: clean
+  checkpoint_dir: checkpoints/E01
+  results_dir: results
+
+evaluation:
+  batch_size: 8
+  num_workers: 0
+  det_threshold: 0.5
+  ang_threshold_deg: 20.0
+  scenarios:
+    - clean
+    - low_light
+    - blur_occlusion
+    - extreme
+  fps_warmup_batches: 3
+  fps_measure_batches: 20
