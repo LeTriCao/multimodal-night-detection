@@ -20,7 +20,7 @@ Design note for 360° equirectangular DOA localization:
 from __future__ import annotations
 
 import math
-from typing import Any, Dict
+from typing import Any, Dict, Tuple
 
 import torch
 import torch.nn as nn
@@ -83,6 +83,7 @@ class VideoEncoder(nn.Module):
         self.feature_dim = int(feature_dim)
         self.spatial_grid = int(spatial_grid)
         self.spatial_channels = int(spatial_channels)
+        self._backbone_frozen = False
 
         weights = ResNet18_Weights.DEFAULT if pretrained else None
         backbone = resnet18(weights=weights)
@@ -168,15 +169,16 @@ class VideoEncoder(nn.Module):
             dropout=float(v_cfg.get("dropout", 0.2)),
         )
 
-    def forward(self, video: torch.Tensor) -> Dict[str, torch.Tensor]:
-        """Run forward pass on video batch `[B, T, 3, H, W]`."""
-        if video.ndim != 5:
-            raise ValueError(f"Expected video shape [B, T, 3, H, W], got {tuple(video.shape)}.")
+    def enable_channels_last(self) -> None:
+        """Convert 4D Conv2D submodules to `channels_last` for lossless CUDA TensorCore throughput."""
+        self.backbone.to(memory_format=torch.channels_last)
+        self.spatial_reducer.to(memory_format=torch.channels_last)
 
+    def _forward_trunk(self, video: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
         bsz, t_steps, channels, height, width = video.shape
-        visual_cues = _compute_visual_quality_cues(video)  # [B, T, 3]
-
         frames_flat = video.reshape(bsz * t_steps, channels, height, width)
+        if frames_flat.is_cuda and next(self.backbone.parameters()).is_contiguous(memory_format=torch.channels_last):
+            frames_flat = frames_flat.contiguous(memory_format=torch.channels_last)
         fmap = self.backbone(frames_flat)  # [B*T, 512, 7, 7]
         fmap = self.spatial_pool(fmap)
 
@@ -184,14 +186,29 @@ class VideoEncoder(nn.Module):
             fmap.shape[0], -1, -1, -1
         )
         fmap_coord = torch.cat([fmap, coords], dim=1)  # [B*T, 515, 7, 7]
-        reduced = self.spatial_reducer(fmap_coord).flatten(1)  # [B*T, 1568]
+        if fmap_coord.is_cuda and next(self.spatial_reducer.parameters()).is_contiguous(memory_format=torch.channels_last):
+            fmap_coord = fmap_coord.contiguous(memory_format=torch.channels_last)
+        reduced = self.spatial_reducer(fmap_coord).contiguous().flatten(1)  # [B*T, 1568]
 
         spatial_feat = self.proj(reduced).reshape(bsz, t_steps, self.feature_dim)
 
         temporal_feat, _ = self.gru(spatial_feat)  # [B, T, 2*gru_hidden]
         features = self.out_proj(temporal_feat)  # [B, T, 256]
-
         pred = self.pred_head(features)  # [B, T, 3] in [-1, 1]
+        return features, pred
+
+    def forward(self, video: torch.Tensor) -> Dict[str, torch.Tensor]:
+        """Run forward pass on video batch `[B, T, C, H, W]`."""
+        if video.ndim != 5:
+            raise ValueError(f"Expected video shape [B, T, C, H, W], got {tuple(video.shape)}.")
+
+        visual_cues = _compute_visual_quality_cues(video)  # [B, T, 3]
+        if self._backbone_frozen:
+            with torch.no_grad():
+                features, pred = self._forward_trunk(video)
+        else:
+            features, pred = self._forward_trunk(video)
+
         quality_in = torch.cat([features, visual_cues], dim=-1)  # [B, T, 259]
         quality = self.quality_head(quality_in)  # [B, T, 1] in (0, 1)
 

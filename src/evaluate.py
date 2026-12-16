@@ -132,6 +132,15 @@ def evaluate_all_scenarios(
     show_progress: bool = False,
 ) -> Dict[str, Any]:
     """Run deterministic 4-scenario evaluation + FPS measurement (+ optional occlusion sweep)."""
+    if device.type == "cuda":
+        torch.backends.cudnn.benchmark = True
+        torch.backends.cuda.matmul.allow_tf32 = False
+        torch.backends.cudnn.allow_tf32 = False
+        if model.video_encoder is not None and hasattr(model.video_encoder, "enable_channels_last"):
+            model.video_encoder.enable_channels_last()
+        if model.audio_encoder is not None and hasattr(model.audio_encoder, "enable_channels_last"):
+            model.audio_encoder.enable_channels_last()
+
     eval_cfg = cfg.get("evaluation", {})
     scenario_list = list(scenarios or eval_cfg.get("scenarios", VALID_SCENARIOS))
     batch_size = int(eval_cfg.get("batch_size", cfg.get("training", {}).get("batch_size", 8)))
@@ -191,6 +200,10 @@ def evaluate_all_scenarios(
     if run_occlusion_sweep:
         ratios = eval_cfg.get("occlusion_sweep_ratios", [0.0, 0.2, 0.4, 0.6, 0.8, 1.0])
         for ratio in ratios:
+            if float(ratio) == 0.0 and "clean" in scenario_results:
+                # 0% occlusion is mathematically identical to already-evaluated `clean`
+                occlusion_sweep[f"{float(ratio):.1f}"] = copy.deepcopy(scenario_results["clean"])
+                continue
             ds_occ = SyncDataset(
                 cfg=cfg,
                 split="val",

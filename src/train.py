@@ -118,6 +118,8 @@ def _apply_branch_freeze(
     their quality estimator on degraded inputs from Epoch 1.
     """
     if model.audio_encoder is not None:
+        if hasattr(model.audio_encoder, "_backbone_frozen"):
+            model.audio_encoder._backbone_frozen = bool(freeze_audio)
         for name, p in model.audio_encoder.named_parameters():
             if keep_quality_head_trainable and name.startswith("quality_head."):
                 p.requires_grad = True
@@ -134,6 +136,8 @@ def _apply_branch_freeze(
                 model.audio_encoder.quality_head.train()
 
     if model.video_encoder is not None:
+        if hasattr(model.video_encoder, "_backbone_frozen"):
+            model.video_encoder._backbone_frozen = bool(freeze_video)
         for name, p in model.video_encoder.named_parameters():
             if keep_quality_head_trainable and name.startswith("quality_head."):
                 p.requires_grad = True
@@ -253,6 +257,12 @@ def run_training(
     if device is None:
         device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
+    if device.type == "cuda":
+        # Purely lossless CUDA autotuning; explicitly keep TF32 disabled for exact FP32 math
+        torch.backends.cudnn.benchmark = True
+        torch.backends.cuda.matmul.allow_tf32 = False
+        torch.backends.cudnn.allow_tf32 = False
+
     train_cfg = cfg.get("training", {})
     eval_cfg = cfg.get("evaluation", {})
     epochs = int(train_cfg.get("epochs", 30))
@@ -270,6 +280,11 @@ def run_training(
 
     train_loader, val_loader = build_dataloaders(cfg, dummy_mode=dummy_mode)
     model = build_model(cfg).to(device)
+    if device.type == "cuda":
+        if model.video_encoder is not None and hasattr(model.video_encoder, "enable_channels_last"):
+            model.video_encoder.enable_channels_last()
+        if model.audio_encoder is not None and hasattr(model.audio_encoder, "enable_channels_last"):
+            model.audio_encoder.enable_channels_last()
     criterion = MultimodalACCDOALoss.from_config(cfg)
     modality_dropout = ModalityDropout(cfg)
 
@@ -346,6 +361,7 @@ def run_training(
         )
         scheduler.step()
 
+        _apply_branch_freeze(model, freeze_audio=False, freeze_video=False)
         val_metrics = evaluate_loader(
             model=model,
             loader=val_loader,

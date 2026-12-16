@@ -350,6 +350,7 @@ class SyncDataset(Dataset):
         self._metadata_cache: Dict[Path, Dict[int, Tuple[float, float]]] = {}
         self._video_cap_cache: "OrderedDict[Path, List[Any]]" = OrderedDict()
         self._foa_feat_cache: "OrderedDict[Path, torch.Tensor]" = OrderedDict()
+        self._extreme_audio_cache: "OrderedDict[Path, Dict[int, torch.Tensor]]" = OrderedDict()
         self._cache_root = Path(ds_cfg.get("root_dir", "data/starss23")) / "_cache"
 
         if not self.dummy_mode:
@@ -360,6 +361,7 @@ class SyncDataset(Dataset):
         state = self.__dict__.copy()
         state["_video_cap_cache"] = OrderedDict()
         state["_foa_feat_cache"] = OrderedDict()
+        state["_extreme_audio_cache"] = OrderedDict()
         return state
 
     def __del__(self) -> None:
@@ -450,6 +452,13 @@ class SyncDataset(Dataset):
             vid_path = video_map.get(clip_id)
             csv_path = meta_map[clip_id]
             foa_cache_path = self._cache_root / "foa_feats" / f"{clip_id}.pt"
+            extreme_variant = "multimodal" if self.load_video else "audio_only"
+            extreme_cache_path = (
+                self._cache_root
+                / "foa_feats_extreme"
+                / extreme_variant
+                / f"{clip_id}_s{self.seed}.pt"
+            )
             jpack_path = self._cache_root / "video_224_10fps" / f"{clip_id}.jpack"
             duration = _get_wav_duration_sec(wav_path)
             max_start = max(0.0, duration - self.clip_duration_sec)
@@ -465,6 +474,7 @@ class SyncDataset(Dataset):
                             "audio_path": wav_path,
                             "meta_path": csv_path,
                             "foa_cache_path": foa_cache_path if foa_cache_path.exists() else None,
+                            "extreme_cache_path": extreme_cache_path if extreme_cache_path.exists() else None,
                             "jpack_path": jpack_path if jpack_path.exists() else None,
                         }
                     )
@@ -569,6 +579,19 @@ class SyncDataset(Dataset):
             sliced = torch.nn.functional.pad(sliced, (0, 0, 0, t_req - sliced.shape[1]))
         return sliced.contiguous()
 
+    def _load_cached_extreme_audio(self, cache_path: Path, sample_idx: int) -> Optional[torch.Tensor]:
+        """Load exact deterministic `extreme` [7, 100, 64] FOA tensor from per-recording cache."""
+        if cache_path in self._extreme_audio_cache:
+            rec_map = self._extreme_audio_cache[cache_path]
+            self._extreme_audio_cache.move_to_end(cache_path)
+        else:
+            rec_map = torch.load(cache_path, map_location="cpu", weights_only=True)
+            while len(self._extreme_audio_cache) >= 16:
+                self._extreme_audio_cache.popitem(last=False)
+            self._extreme_audio_cache[cache_path] = rec_map
+        feat = rec_map.get(int(sample_idx))
+        return feat.to(torch.float32).contiguous() if feat is not None else None
+
     def _get_real_item(self, idx: int) -> Dict[str, Any]:
         entry = self.clips[idx]
         start_sec = float(entry["start_sec"])
@@ -618,6 +641,16 @@ class SyncDataset(Dataset):
             and entry.get("foa_cache_path") is not None
             and self.degradation_mode != "extreme"
         )
+        cached_extreme_feat: Optional[torch.Tensor] = None
+        if (
+            self.load_audio
+            and self.degradation_mode == "extreme"
+            and self.split == "val"
+            and self.deterministic_degradation
+            and self.occlusion_ratio is None
+            and entry.get("extreme_cache_path") is not None
+        ):
+            cached_extreme_feat = self._load_cached_extreme_audio(entry["extreme_cache_path"], idx)
 
         if use_foa_cache:
             audio_feat = self._load_cached_foa_slice(entry["foa_cache_path"], start_sec)
@@ -627,6 +660,19 @@ class SyncDataset(Dataset):
                     audio=audio_feat,
                     pixel_uv=pixel_uv,
                     mode=self.degradation_mode,
+                    sample_idx=deg_sample_idx,
+                    occlusion_ratio=self.occlusion_ratio,
+                    raw_audio=False,
+                )
+        elif cached_extreme_feat is not None:
+            audio_feat = cached_extreme_feat
+            if self.load_video:
+                # Audio already pre-cached with exact RNG; run identical deterministic visual degradation
+                video, _, _ = self.degradation(
+                    video=video,
+                    audio=torch.zeros((1,), dtype=torch.float32),
+                    pixel_uv=pixel_uv,
+                    mode="extreme",
                     sample_idx=deg_sample_idx,
                     occlusion_ratio=self.occlusion_ratio,
                     raw_audio=False,

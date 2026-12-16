@@ -81,6 +81,7 @@ class AudioEncoder(nn.Module):
         super().__init__()
         self.in_channels = int(in_channels)
         self.feature_dim = int(feature_dim)
+        self._backbone_frozen = False
 
         # Pooling schedule:
         #   Time: 100 -> 100 -> 20 -> 20 -> 20  (exact 5x reduction to 10 Hz)
@@ -134,6 +135,25 @@ class AudioEncoder(nn.Module):
             dropout=float(a_cfg.get("dropout", 0.2)),
         )
 
+    def enable_channels_last(self) -> None:
+        """Convert 4D Conv2D blocks to `channels_last` for lossless CUDA speedup."""
+        self.conv_blocks.to(memory_format=torch.channels_last)
+
+    def _forward_trunk(self, audio: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor, int]:
+        a_in = audio
+        if a_in.is_cuda and next(self.conv_blocks.parameters()).is_contiguous(memory_format=torch.channels_last):
+            a_in = a_in.contiguous(memory_format=torch.channels_last)
+        x = self.conv_blocks(a_in)  # [B, feature_dim, 20, 1]
+        if x.shape[-1] != 1:
+            x = x.mean(dim=-1, keepdim=True)
+        x = x.contiguous().squeeze(-1).permute(0, 2, 1).contiguous()  # [B, 20, feature_dim]
+
+        t_steps = x.shape[1]
+        temporal_feat, _ = self.gru(x)  # [B, 20, 2*gru_hidden]
+        features = self.out_proj(temporal_feat)  # [B, 20, 256]
+        pred = self.pred_head(features)  # [B, 20, 3] in [-1, 1]
+        return features, pred, t_steps
+
     def forward(self, audio: torch.Tensor) -> Dict[str, torch.Tensor]:
         """Run forward pass on FOA acoustic feature batch `[B, 7, 100, 64]`."""
         if audio.ndim != 4 or audio.shape[1] != self.in_channels:
@@ -141,18 +161,13 @@ class AudioEncoder(nn.Module):
                 f"Expected audio shape [B, {self.in_channels}, T, M], got {tuple(audio.shape)}."
             )
 
-        x = self.conv_blocks(audio)  # [B, feature_dim, 20, 1]
-        if x.shape[-1] != 1:
-            x = x.mean(dim=-1, keepdim=True)
-        x = x.squeeze(-1).permute(0, 2, 1).contiguous()  # [B, 20, feature_dim]
+        if self._backbone_frozen:
+            with torch.no_grad():
+                features, pred, t_steps = self._forward_trunk(audio)
+        else:
+            features, pred, t_steps = self._forward_trunk(audio)
 
-        t_steps = x.shape[1]
         audio_cues = _compute_audio_quality_cues(audio, target_steps=t_steps)  # [B, 20, 3]
-
-        temporal_feat, _ = self.gru(x)  # [B, 20, 2*gru_hidden]
-        features = self.out_proj(temporal_feat)  # [B, 20, 256]
-
-        pred = self.pred_head(features)  # [B, 20, 3] in [-1, 1]
         quality_in = torch.cat([features, audio_cues], dim=-1)  # [B, 20, 259]
         quality = self.quality_head(quality_in)  # [B, 20, 1] in (0, 1)
 
