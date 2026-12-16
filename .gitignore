@@ -39,7 +39,8 @@ Thumbs.db
 *.ckpt
 *.onnx
 
-# Local planning & academic reports (kept local only)
+# Local planning, rules & academic reports (kept local only)
+/GEMINI.md
 /PLAN.md
 /PLAN_*.md
 /paper/
