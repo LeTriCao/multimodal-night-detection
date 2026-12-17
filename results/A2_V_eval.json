@@ -1,0 +1,143 @@
+{
+  "exp_id": "A2_V",
+  "exp_name": "Video-Only + YOLO Person Prior + Motion (5-ch ResNet18 + CoordConv + BiGRU)",
+  "model_type": "video_only",
+  "seed": 42,
+  "dummy_mode": false,
+  "scenarios": {
+    "clean": {
+      "f1": 0.2831418253447143,
+      "precision": 0.3081334071705461,
+      "recall": 0.26190006225231927,
+      "le_deg": 40.010760282655774,
+      "tp": 17249.0,
+      "fp": 38730.0,
+      "fn": 48612.0,
+      "matched_active_frames": 34985.0,
+      "total_frames": 115200.0,
+      "mean_w_video": 1.0,
+      "mean_w_audio": 0.0
+    },
+    "low_light": {
+      "f1": 0.0019671012354600106,
+      "precision": 0.002901296701995382,
+      "recall": 0.0014879822656807518,
+      "le_deg": 103.43760625315802,
+      "tp": 98.0,
+      "fp": 33680.0,
+      "fn": 65763.0,
+      "matched_active_frames": 19874.0,
+      "total_frames": 115200.0,
+      "mean_w_video": 1.0,
+      "mean_w_audio": 0.0
+    },
+    "blur_occlusion": {
+      "f1": 0.010028845100592723,
+      "precision": 0.025272972641393693,
+      "recall": 0.0062555989128619365,
+      "le_deg": 86.10657955419096,
+      "tp": 412.0,
+      "fp": 15890.0,
+      "fn": 65449.0,
+      "matched_active_frames": 8779.0,
+      "total_frames": 115200.0,
+      "mean_w_video": 1.0,
+      "mean_w_audio": 0.0
+    },
+    "extreme": {
+      "f1": 0.0010911339306281295,
+      "precision": 0.002707255444591505,
+      "recall": 0.0006832571628125902,
+      "le_deg": 95.57016488947588,
+      "tp": 45.0,
+      "fp": 16577.0,
+      "fn": 65816.0,
+      "matched_active_frames": 10153.0,
+      "total_frames": 115200.0,
+      "mean_w_video": 1.0,
+      "mean_w_audio": 0.0
+    }
+  },
+  "occlusion_sweep": {
+    "0.0": {
+      "f1": 0.2831418253447143,
+      "precision": 0.3081334071705461,
+      "recall": 0.26190006225231927,
+      "le_deg": 40.010760282655774,
+      "tp": 17249.0,
+      "fp": 38730.0,
+      "fn": 48612.0,
+      "matched_active_frames": 34985.0,
+      "total_frames": 115200.0,
+      "mean_w_video": 1.0,
+      "mean_w_audio": 0.0
+    },
+    "0.2": {
+      "f1": 0.03248631162625881,
+      "precision": 0.06572009989825178,
+      "recall": 0.0215757428523709,
+      "le_deg": 69.36113471920021,
+      "tp": 1421.0,
+      "fp": 20201.0,
+      "fn": 64440.0,
+      "matched_active_frames": 12722.0,
+      "total_frames": 115200.0,
+      "mean_w_video": 1.0,
+      "mean_w_audio": 0.0
+    },
+    "0.4": {
+      "f1": 0.009238531784102617,
+      "precision": 0.021003877638948728,
+      "recall": 0.005921562077709114,
+      "le_deg": 84.5068129777021,
+      "tp": 390.0,
+      "fp": 18178.0,
+      "fn": 65471.0,
+      "matched_active_frames": 9941.0,
+      "total_frames": 115200.0,
+      "mean_w_video": 1.0,
+      "mean_w_audio": 0.0
+    },
+    "0.6": {
+      "f1": 0.003672316384180791,
+      "precision": 0.008167966909262265,
+      "recall": 0.002368624831083646,
+      "le_deg": 91.52425797855052,
+      "tp": 156.0,
+      "fp": 18943.0,
+      "fn": 65705.0,
+      "matched_active_frames": 10533.0,
+      "total_frames": 115200.0,
+      "mean_w_video": 1.0,
+      "mean_w_audio": 0.0
+    },
+    "0.8": {
+      "f1": 0.009615160757106606,
+      "precision": 0.020603641805936643,
+      "recall": 0.006270782405368883,
+      "le_deg": 89.58058974331561,
+      "tp": 413.0,
+      "fp": 19632.0,
+      "fn": 65448.0,
+      "matched_active_frames": 11326.0,
+      "total_frames": 115200.0,
+      "mean_w_video": 1.0,
+      "mean_w_audio": 0.0
+    },
+    "1.0": {
+      "f1": 0.010638049690890003,
+      "precision": 0.02295032462630228,
+      "recall": 0.00692367258316758,
+      "le_deg": 91.32698782245053,
+      "tp": 456.0,
+      "fp": 19413.0,
+      "fn": 65405.0,
+      "matched_active_frames": 11126.0,
+      "total_frames": 115200.0,
+      "mean_w_video": 1.0,
+      "mean_w_audio": 0.0
+    }
+  },
+  "fps": 2129.3826187814175,
+  "markdown_row": "| `A2_V` | Video-Only + YOLO Person Prior + Motion (5-ch ResNet18 + CoordConv + BiGRU) | 28.3% / 40.0\u00b0 | 0.2% / 103.4\u00b0 | 1.0% / 86.1\u00b0 | 0.1% / 95.6\u00b0 | 2129.4 | `configs/q2_a2_video.yaml` |"
+}
