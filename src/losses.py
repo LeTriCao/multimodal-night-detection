@@ -118,10 +118,12 @@ class MultimodalACCDOALoss(nn.Module):
         self,
         aux_branch_weight: float = 0.3,
         quality_loss_weight: float = 0.2,
+        evidential_loss_weight: float = 0.0,
     ) -> None:
         super().__init__()
         self.aux_branch_weight = float(aux_branch_weight)
         self.quality_loss_weight = float(quality_loss_weight)
+        self.evidential_loss_weight = float(evidential_loss_weight)
 
     @classmethod
     def from_config(cls, cfg: Dict[str, Any]) -> "MultimodalACCDOALoss":
@@ -129,6 +131,7 @@ class MultimodalACCDOALoss(nn.Module):
         return cls(
             aux_branch_weight=float(loss_cfg.get("aux_branch_weight", 0.3)),
             quality_loss_weight=float(loss_cfg.get("quality_loss_weight", 0.2)),
+            evidential_loss_weight=float(loss_cfg.get("evidential_loss_weight", 0.0)),
         )
 
     def forward(
@@ -166,11 +169,28 @@ class MultimodalACCDOALoss(nn.Module):
 
         loss_quality = (sum(q_losses) / len(q_losses)) if q_losses else zero
 
+        # Optional Gaussian NLL uncertainty calibration for Evidential / TMC baseline (S3)
+        loss_evid = zero
+        if (
+            self.evidential_loss_weight > 0.0
+            and is_multimodal
+            and "log_var_v" in outputs
+            and "log_var_a" in outputs
+        ):
+            mse_v_f = (v_out["pred"].float() - target.float()).pow(2).mean(dim=-1, keepdim=True)
+            mse_a_f = (a_out["pred"].float() - target.float()).pow(2).mean(dim=-1, keepdim=True)
+            lv_v = outputs["log_var_v"].float()
+            lv_a = outputs["log_var_a"].float()
+            nll_v = 0.5 * (torch.exp(-lv_v) * mse_v_f + lv_v).mean()
+            nll_a = 0.5 * (torch.exp(-lv_a) * mse_a_f + lv_a).mean()
+            loss_evid = (0.5 * (nll_v + nll_a)).to(pred_fused.dtype)
+
         if is_multimodal:
             total_loss = (
                 loss_fused
                 + self.aux_branch_weight * (loss_v + loss_a)
                 + self.quality_loss_weight * loss_quality
+                + self.evidential_loss_weight * loss_evid
             )
         else:
             total_loss = loss_fused + self.quality_loss_weight * loss_quality

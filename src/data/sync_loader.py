@@ -37,6 +37,12 @@ from src.data.av_acs import apply_av_acs
 from src.data.degradation import (
     DegradationTransform,
     normalize_imagenet,
+    unnormalize_imagenet,
+)
+from src.data.person_prior import (
+    compute_frame_diff_motion,
+    render_person_prior_heatmap,
+    synthesize_dummy_person_boxes,
 )
 
 try:
@@ -306,6 +312,7 @@ class SyncDataset(Dataset):
         self.load_video = bool(load_video)
         self.load_audio = bool(load_audio)
         self.use_av_acs = bool(ds_cfg.get("use_av_acs", False)) and (self.split == "train")
+        self.use_person_prior = bool(ds_cfg.get("use_person_prior", False))
         self.internal_val_ratio = float(ds_cfg.get("internal_val_ratio", 0.0))
 
         self.dummy_mode = (
@@ -351,6 +358,7 @@ class SyncDataset(Dataset):
         self._video_cap_cache: "OrderedDict[Path, List[Any]]" = OrderedDict()
         self._foa_feat_cache: "OrderedDict[Path, torch.Tensor]" = OrderedDict()
         self._extreme_audio_cache: "OrderedDict[Path, Dict[int, torch.Tensor]]" = OrderedDict()
+        self._person_prior_cache: "OrderedDict[Path, Any]" = OrderedDict()
         self._cache_root = Path(ds_cfg.get("root_dir", "data/starss23")) / "_cache"
 
         if not self.dummy_mode:
@@ -362,6 +370,7 @@ class SyncDataset(Dataset):
         state["_video_cap_cache"] = OrderedDict()
         state["_foa_feat_cache"] = OrderedDict()
         state["_extreme_audio_cache"] = OrderedDict()
+        state["_person_prior_cache"] = OrderedDict()
         return state
 
     def __del__(self) -> None:
@@ -460,6 +469,15 @@ class SyncDataset(Dataset):
                 / f"{clip_id}_s{self.seed}.pt"
             )
             jpack_path = self._cache_root / "video_224_10fps" / f"{clip_id}.jpack"
+            clean_prior_path = self._cache_root / "person_prior_boxes" / "clean" / f"{clip_id}.pt"
+            deg_prior_path = (
+                self._cache_root
+                / "person_prior_boxes"
+                / self.degradation_mode
+                / f"{clip_id}_s{self.seed}.pt"
+                if self.degradation_mode in ("low_light", "blur_occlusion", "extreme")
+                else None
+            )
             duration = _get_wav_duration_sec(wav_path)
             max_start = max(0.0, duration - self.clip_duration_sec)
             n_windows = int(math.floor(max_start / self.clip_hop_sec)) + 1
@@ -476,6 +494,8 @@ class SyncDataset(Dataset):
                             "foa_cache_path": foa_cache_path if foa_cache_path.exists() else None,
                             "extreme_cache_path": extreme_cache_path if extreme_cache_path.exists() else None,
                             "jpack_path": jpack_path if jpack_path.exists() else None,
+                            "clean_prior_path": clean_prior_path if clean_prior_path.exists() else None,
+                            "deg_prior_path": deg_prior_path if (deg_prior_path is not None and deg_prior_path.exists()) else None,
                         }
                     )
 
@@ -520,6 +540,11 @@ class SyncDataset(Dataset):
 
         video_01 = _render_dummy_video_01(pixel_uv, self.image_size, generator=gen)
         video = normalize_imagenet(video_01, self.imagenet_mean, self.imagenet_std)
+        if self.use_person_prior:
+            dummy_boxes = synthesize_dummy_person_boxes(pixel_uv, generator=gen)
+            prior_map = render_person_prior_heatmap(dummy_boxes, image_size=self.image_size)
+            motion_map = compute_frame_diff_motion(video_01)
+            video = torch.cat([video, prior_map, motion_map], dim=1)
 
         waveform = synthesize_directional_foa_clip(
             target_accdoa=target,
@@ -592,6 +617,40 @@ class SyncDataset(Dataset):
         feat = rec_map.get(int(sample_idx))
         return feat.to(torch.float32).contiguous() if feat is not None else None
 
+    def _load_person_prior_file(self, cache_path: Path) -> Any:
+        """Load compact YOLOv8n person boxes file via small LRU cache (~100 KB/file)."""
+        if cache_path in self._person_prior_cache:
+            obj = self._person_prior_cache[cache_path]
+            self._person_prior_cache.move_to_end(cache_path)
+            return obj
+        obj = torch.load(cache_path, map_location="cpu", weights_only=True)
+        while len(self._person_prior_cache) >= 64:
+            self._person_prior_cache.popitem(last=False)
+        self._person_prior_cache[cache_path] = obj
+        return obj
+
+    def _build_clean_prior_map(self, entry: Dict[str, Any], start_frame: int) -> torch.Tensor:
+        clean_path = entry.get("clean_prior_path")
+        if clean_path is None:
+            return torch.zeros((self.num_frames, 1, self.image_size, self.image_size), dtype=torch.float32)
+        all_boxes = self._load_person_prior_file(clean_path)
+        total = len(all_boxes)
+        slice_boxes = [
+            all_boxes[min(start_frame + k, total - 1)] if total > 0 else torch.zeros((0, 5), dtype=torch.float16)
+            for k in range(self.num_frames)
+        ]
+        return render_person_prior_heatmap(slice_boxes, image_size=self.image_size)
+
+    def _build_degraded_prior_map(self, entry: Dict[str, Any], sample_idx: int) -> Optional[torch.Tensor]:
+        deg_path = entry.get("deg_prior_path")
+        if deg_path is None:
+            return None
+        rec_map = self._load_person_prior_file(deg_path)
+        boxes_20 = rec_map.get(int(sample_idx))
+        if boxes_20 is None:
+            return None
+        return render_person_prior_heatmap(boxes_20, image_size=self.image_size)
+
     def _get_real_item(self, idx: int) -> Dict[str, Any]:
         entry = self.clips[idx]
         start_sec = float(entry["start_sec"])
@@ -632,9 +691,22 @@ class SyncDataset(Dataset):
                     cap_cache=self._video_cap_cache,
                 )
             video = normalize_imagenet(video_01, self.imagenet_mean, self.imagenet_std)
+            use_deg_prior_cache = (
+                self.use_person_prior
+                and self.split == "val"
+                and self.deterministic_degradation
+                and self.occlusion_ratio is None
+                and self.degradation_mode in ("low_light", "blur_occlusion", "extreme")
+                and entry.get("deg_prior_path") is not None
+            )
+            if self.use_person_prior and not use_deg_prior_cache:
+                prior_map = self._build_clean_prior_map(entry, start_frame)
+                motion_map = compute_frame_diff_motion(video_01)
+                video = torch.cat([video, prior_map, motion_map], dim=1)
         else:
             # Lightweight placeholder avoids copying ~12 MB of unused zeros/clip over IPC for audio_only
             video = torch.zeros((1,), dtype=torch.float32)
+            use_deg_prior_cache = False
 
         use_foa_cache = (
             self.load_audio
@@ -711,6 +783,17 @@ class SyncDataset(Dataset):
                 audio_feat = self.audio_extractor(waveform)
             else:
                 audio_feat = torch.zeros((1,), dtype=torch.float32)
+
+        if self.load_video and use_deg_prior_cache:
+            # Zero-leakage degraded-frame YOLOv8n boxes + motion recomputed from actual degraded RGB
+            deg_prior = self._build_degraded_prior_map(entry, idx)
+            if deg_prior is None:
+                deg_prior = torch.zeros(
+                    (self.num_frames, 1, self.image_size, self.image_size), dtype=torch.float32
+                )
+            deg_rgb_01 = unnormalize_imagenet(video[:, :3], self.imagenet_mean, self.imagenet_std)
+            deg_motion = compute_frame_diff_motion(deg_rgb_01)
+            video = torch.cat([video[:, :3], deg_prior, deg_motion], dim=1)
 
         if self.use_av_acs:
             video, audio_feat, target, pixel_uv, _ = apply_av_acs(

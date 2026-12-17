@@ -1,0 +1,137 @@
+"""Unit tests for Phase A2 components: Person Spatial Prior, Motion Map, ResNet-Conformer,
+5-ch VideoEncoder + 7x7 Spatial Tokens, AV-QAGF, 3 SOTA Baselines, and Multi-Seed Runner.
+"""
+
+from __future__ import annotations
+
+import copy
+
+import pytest
+import torch
+
+from scripts.run_multiseed import aggregate_seed_results, compare_models_significance
+from src.data.av_acs import apply_av_acs
+from src.data.degradation import DegradationTransform
+from src.data.person_prior import (
+    compute_frame_diff_motion,
+    render_person_prior_heatmap,
+)
+from src.data.sync_loader import SyncDataset, load_config
+from src.fusion import build_model
+from src.losses import MultimodalACCDOALoss
+
+
+def test_person_prior_heatmap_360_wrap_and_frame_diff_freeze() -> None:
+    """Person prior wraps cleanly across 360-deg seam; motion map is zero on static/freeze frames."""
+    # Person centered right on seam u=0.01 -> must wrap energy to both left (x~0) and right (x~W-1)
+    boxes = [torch.tensor([[0.01, 0.50, 0.15, 0.30, 0.90]], dtype=torch.float32) for _ in range(4)]
+    hmap = render_person_prior_heatmap(boxes, image_size=64)
+    assert hmap.shape == (4, 1, 64, 64)
+    assert float(hmap[0, 0, 32, 0].item()) > 0.7
+    assert float(hmap[0, 0, 32, 63].item()) > 0.6
+
+    # Frozen clip (identical frames) -> Frame-Diff Motion Map must be strictly 0
+    static_vid = torch.rand(1, 3, 64, 64).repeat(10, 1, 1, 1)
+    motion_static = compute_frame_diff_motion(static_vid)
+    assert motion_static.shape == (10, 1, 64, 64)
+    assert float(motion_static.abs().max().item()) == 0.0
+
+    # Moving clip -> motion > 0 on t >= 1, strictly 0 on t == 0
+    moving_vid = torch.rand(10, 3, 64, 64)
+    motion_moving = compute_frame_diff_motion(moving_vid)
+    assert float(motion_moving[0].abs().max().item()) == 0.0
+    assert float(motion_moving[1:].mean().item()) > 0.1
+
+
+def test_5ch_sync_dataset_degradation_zeroes_occluded_prior_and_preserves_av_acs() -> None:
+    """5-ch SyncDataset works with AV-ACS and zeroes Person Prior inside occluded boxes."""
+    cfg = copy.deepcopy(load_config("configs/q2_a2_proposed.yaml"))
+    ds = SyncDataset(cfg, split="train", dummy_mode=True)
+    item = ds[0]
+    assert item["video"].shape == (20, 5, 224, 224)
+    assert item["audio"].shape == (7, 100, 64)
+
+    # Verify AV-ACS rolls/flips all 5 channels cleanly
+    v_aug, _, _, _, _ = apply_av_acs(
+        item["video"], item["audio"], item["target"], item["pixel_uv"], rot_k=1, flip=True
+    )
+    assert v_aug.shape == (20, 5, 224, 224)
+
+    # Verify 100% occlusion at (0.5, 0.5) zeroes out Prior channel at center pixel (0% oracle leakage)
+    vid_5ch = torch.zeros(4, 5, 64, 64)
+    vid_5ch[:, 3, :, :] = 1.0  # full prior everywhere
+    pixel_uv = torch.tensor([[0.5, 0.5]] * 4, dtype=torch.float32)
+    deg = DegradationTransform({"seed": 42})
+    vid_occ, _, _ = deg(
+        video=vid_5ch,
+        audio=torch.zeros(7, 100, 64),
+        pixel_uv=pixel_uv,
+        mode="blur_occlusion",
+        sample_idx=0,
+        occlusion_ratio=1.0,
+    )
+    assert vid_occ.shape == (4, 5, 64, 64)
+    # Center of occluded box must be zeroed in Prior channel (ch 3)
+    assert float(vid_occ[0, 3, 32, 32].item()) == 0.0
+
+
+@pytest.mark.parametrize(
+    "config_path,expect_5ch",
+    [
+        ("configs/q2_a2_video.yaml", True),
+        ("configs/q2_a2_audio.yaml", False),
+        ("configs/q2_a2_proposed.yaml", True),
+        ("configs/q2_baselines/cross_attn.yaml", True),
+        ("configs/q2_baselines/film.yaml", True),
+        ("configs/q2_baselines/evidential.yaml", True),
+    ],
+)
+def test_phase_a2_models_and_sota_baselines_forward_backward(
+    config_path: str, expect_5ch: bool
+) -> None:
+    """All Phase A2 models (A2_V, A2_A, AV-QAGF, S1-S3) must forward/backward cleanly."""
+    cfg = copy.deepcopy(load_config(config_path))
+    if "video" in cfg.get("model", {}):
+        cfg["model"]["video"]["pretrained"] = False
+
+    model = build_model(cfg)
+    criterion = MultimodalACCDOALoss.from_config(cfg)
+
+    vid_ch = 5 if expect_5ch else 3
+    video = torch.randn(2, 20, vid_ch, 224, 224)
+    audio = torch.randn(2, 7, 100, 64)
+    target = torch.zeros(2, 20, 3)
+    target[:, :10, 0] = 1.0
+
+    out = model(video=video, audio=audio)
+    assert out["pred"].shape == (2, 20, 3)
+    assert out["weights"].shape == (2, 20, 2)
+    assert torch.allclose(out["weights"].sum(dim=-1), torch.ones(2, 20), atol=1e-5)
+
+    if cfg["model"]["type"] == "av_qagf":
+        assert "spatial_attn_weights" in out
+        assert out["spatial_attn_weights"].shape == (2, 20, 49)
+
+    q_tgt = torch.ones(2, 20, 1)
+    loss, breakdown = criterion(out, target, q_video_target=q_tgt, q_audio_target=q_tgt)
+    assert torch.isfinite(loss)
+    loss.backward()
+
+
+def test_multiseed_aggregation_and_significance() -> None:
+    """Verify mean +/- std aggregation and paired t-test p-value computation."""
+    prop = [
+        {"seed": s, "scenarios": {sc: {"f1": 0.70 + i * 0.01, "le_deg": 17.0, "mean_w_video": 0.2} for sc in ("clean", "low_light", "blur_occlusion", "extreme")}}
+        for i, s in enumerate((42, 123, 2024))
+    ]
+    base = [
+        {"seed": s, "scenarios": {sc: {"f1": 0.62 + i * 0.01, "le_deg": 20.0, "mean_w_video": 0.5} for sc in ("clean", "low_light", "blur_occlusion", "extreme")}}
+        for i, s in enumerate((42, 123, 2024))
+    ]
+    agg = aggregate_seed_results(prop)
+    assert agg["num_seeds"] == 3
+    assert abs(agg["scenarios"]["clean"]["f1_mean"] - 71.0) < 1e-6
+
+    sig = compare_models_significance(prop, base)
+    assert abs(sig["clean"]["delta_f1_pp"] - 8.0) < 1e-6
+    assert sig["clean"]["p_value"] < 0.05

@@ -130,6 +130,8 @@ def _apply_branch_freeze(
                 model.audio_encoder.conv_blocks.eval()
             if hasattr(model.audio_encoder, "gru"):
                 model.audio_encoder.gru.eval()
+            if hasattr(model.audio_encoder, "conformer"):
+                model.audio_encoder.conformer.eval()
             if hasattr(model.audio_encoder, "pred_head"):
                 model.audio_encoder.pred_head.eval()
             if keep_quality_head_trainable and hasattr(model.audio_encoder, "quality_head"):
@@ -148,6 +150,8 @@ def _apply_branch_freeze(
                 model.video_encoder.backbone.eval()
             if hasattr(model.video_encoder, "spatial_reducer"):
                 model.video_encoder.spatial_reducer.eval()
+            if getattr(model.video_encoder, "spatial_token_proj", None) is not None:
+                model.video_encoder.spatial_token_proj.eval()
             if hasattr(model.video_encoder, "gru"):
                 model.video_encoder.gru.eval()
             if hasattr(model.video_encoder, "pred_head"):

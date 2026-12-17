@@ -20,7 +20,7 @@ Design note for 360° equirectangular DOA localization:
 from __future__ import annotations
 
 import math
-from typing import Any, Dict, Tuple
+from typing import Any, Dict, Optional, Tuple
 
 import torch
 import torch.nn as nn
@@ -78,16 +78,41 @@ class VideoEncoder(nn.Module):
         dropout: float = 0.2,
         spatial_grid: int = 7,
         spatial_channels: int = 32,
+        in_channels: int = 3,
+        return_spatial_tokens: bool = False,
     ) -> None:
         super().__init__()
         self.feature_dim = int(feature_dim)
         self.spatial_grid = int(spatial_grid)
         self.spatial_channels = int(spatial_channels)
+        self.in_channels = int(in_channels)
+        self.return_spatial_tokens = bool(return_spatial_tokens)
         self._backbone_frozen = False
 
         weights = ResNet18_Weights.DEFAULT if pretrained else None
         backbone = resnet18(weights=weights)
         backbone_dim = backbone.fc.in_features  # 512
+
+        # Expand conv1 cleanly when using 5-ch inputs (RGB + Person Prior + Motion)
+        # while preserving exact ImageNet initialization on RGB channels 0..2
+        if self.in_channels != 3:
+            old_conv = backbone.conv1
+            new_conv = nn.Conv2d(
+                self.in_channels,
+                old_conv.out_channels,
+                kernel_size=old_conv.kernel_size,
+                stride=old_conv.stride,
+                padding=old_conv.padding,
+                bias=(old_conv.bias is not None),
+            )
+            with torch.no_grad():
+                new_conv.weight.zero_()
+                copy_ch = min(3, self.in_channels)
+                new_conv.weight[:, :copy_ch].copy_(old_conv.weight[:, :copy_ch])
+                if old_conv.bias is not None and new_conv.bias is not None:
+                    new_conv.bias.copy_(old_conv.bias)
+            backbone.conv1 = new_conv
+
         # Extract convolutional trunk up to layer4 -> [B*T, 512, 7, 7]
         self.backbone = nn.Sequential(
             backbone.conv1,
@@ -115,6 +140,17 @@ class VideoEncoder(nn.Module):
             nn.BatchNorm2d(self.spatial_channels),
             nn.ReLU(inplace=True),
             nn.Dropout2d(p=dropout * 0.5),
+        )
+
+        # Optional 7x7 spatial token projector ([B, T, 49, feature_dim]) for Audio-Guided Cross-Attention
+        self.spatial_token_proj = (
+            nn.Sequential(
+                nn.Conv2d(backbone_dim + 3, self.feature_dim, kernel_size=1, bias=False),
+                nn.BatchNorm2d(self.feature_dim),
+                nn.ReLU(inplace=True),
+            )
+            if self.return_spatial_tokens
+            else None
         )
 
         flat_dim = self.spatial_channels * self.spatial_grid * self.spatial_grid  # 32*7*7 = 1568
@@ -167,14 +203,20 @@ class VideoEncoder(nn.Module):
             gru_hidden=int(v_cfg.get("gru_hidden", 128)),
             gru_layers=int(v_cfg.get("gru_layers", 2)),
             dropout=float(v_cfg.get("dropout", 0.2)),
+            in_channels=int(v_cfg.get("in_channels", 3)),
+            return_spatial_tokens=bool(v_cfg.get("return_spatial_tokens", False)),
         )
 
     def enable_channels_last(self) -> None:
         """Convert 4D Conv2D submodules to `channels_last` for lossless CUDA TensorCore throughput."""
         self.backbone.to(memory_format=torch.channels_last)
         self.spatial_reducer.to(memory_format=torch.channels_last)
+        if self.spatial_token_proj is not None:
+            self.spatial_token_proj.to(memory_format=torch.channels_last)
 
-    def _forward_trunk(self, video: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
+    def _forward_trunk(
+        self, video: torch.Tensor
+    ) -> Tuple[torch.Tensor, torch.Tensor, Optional[torch.Tensor]]:
         bsz, t_steps, channels, height, width = video.shape
         frames_flat = video.reshape(bsz * t_steps, channels, height, width)
         if frames_flat.is_cuda and next(self.backbone.parameters()).is_contiguous(memory_format=torch.channels_last):
@@ -190,30 +232,41 @@ class VideoEncoder(nn.Module):
             fmap_coord = fmap_coord.contiguous(memory_format=torch.channels_last)
         reduced = self.spatial_reducer(fmap_coord).contiguous().flatten(1)  # [B*T, 1568]
 
+        spatial_tokens: Optional[torch.Tensor] = None
+        if self.spatial_token_proj is not None:
+            tok = self.spatial_token_proj(fmap_coord).contiguous()  # [B*T, D, 7, 7]
+            tok = tok.flatten(2).transpose(1, 2)  # [B*T, 49, D]
+            spatial_tokens = tok.reshape(bsz, t_steps, tok.shape[1], self.feature_dim)
+
         spatial_feat = self.proj(reduced).reshape(bsz, t_steps, self.feature_dim)
 
         temporal_feat, _ = self.gru(spatial_feat)  # [B, T, 2*gru_hidden]
         features = self.out_proj(temporal_feat)  # [B, T, 256]
         pred = self.pred_head(features)  # [B, T, 3] in [-1, 1]
-        return features, pred
+        return features, pred, spatial_tokens
 
     def forward(self, video: torch.Tensor) -> Dict[str, torch.Tensor]:
         """Run forward pass on video batch `[B, T, C, H, W]`."""
-        if video.ndim != 5:
-            raise ValueError(f"Expected video shape [B, T, C, H, W], got {tuple(video.shape)}.")
+        if video.ndim != 5 or video.shape[2] != self.in_channels:
+            raise ValueError(
+                f"Expected video shape [B, T, {self.in_channels}, H, W], got {tuple(video.shape)}."
+            )
 
-        visual_cues = _compute_visual_quality_cues(video)  # [B, T, 3]
+        visual_cues = _compute_visual_quality_cues(video)  # [B, T, 3] (strictly RGB 0..2)
         if self._backbone_frozen:
             with torch.no_grad():
-                features, pred = self._forward_trunk(video)
+                features, pred, spatial_tokens = self._forward_trunk(video)
         else:
-            features, pred = self._forward_trunk(video)
+            features, pred, spatial_tokens = self._forward_trunk(video)
 
         quality_in = torch.cat([features, visual_cues], dim=-1)  # [B, T, 259]
         quality = self.quality_head(quality_in)  # [B, T, 1] in (0, 1)
 
-        return {
+        out: Dict[str, torch.Tensor] = {
             "features": features,
             "pred": pred,
             "quality": quality,
         }
+        if spatial_tokens is not None:
+            out["spatial_tokens"] = spatial_tokens
+        return out
