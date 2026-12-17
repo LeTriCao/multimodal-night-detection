@@ -37,6 +37,7 @@ os.environ.setdefault("YOLO_CONFIG_DIR", str(_YOLO_CACHE_DIR))
 
 from src.data.degradation import unnormalize_imagenet
 from src.data.sync_loader import SyncDataset, load_config
+from src.utils.power import prevent_system_sleep
 
 
 def _read_gpu_temp() -> Optional[int]:
@@ -302,28 +303,29 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
 def main(argv: Optional[Sequence[str]] = None) -> None:
     args = parse_args(argv)
     cfg = load_config(args.config)
-    model = _load_yolo_model(args.weights)
+    with prevent_system_sleep():
+        model = _load_yolo_model(args.weights)
 
-    n_clean = build_clean_mp4_person_cache(
-        cfg=cfg,
-        model=model,
-        device=args.device,
-        batch_size=args.batch_size,
-        conf=args.conf,
-        overwrite=args.overwrite,
-    )
-    print(f"[DONE] Clean YOLOv8n person box cache: {n_clean} recordings.")
-
-    if not args.skip_degraded_val:
-        deg_counts = build_degraded_val_person_cache(
+        n_clean = build_clean_mp4_person_cache(
             cfg=cfg,
             model=model,
             device=args.device,
-            batch_size=max(20, args.batch_size),
+            batch_size=args.batch_size,
             conf=args.conf,
             overwrite=args.overwrite,
         )
-        print(f"[DONE] Degraded val YOLOv8n person box caches (zero leakage): {deg_counts}")
+        print(f"[DONE] Clean YOLOv8n person box cache: {n_clean} recordings.")
+
+        if not args.skip_degraded_val:
+            deg_counts = build_degraded_val_person_cache(
+                cfg=cfg,
+                model=model,
+                device=args.device,
+                batch_size=max(20, args.batch_size),
+                conf=args.conf,
+                overwrite=args.overwrite,
+            )
+            print(f"[DONE] Degraded val YOLOv8n person box caches (zero leakage): {deg_counts}")
 
 
 if __name__ == "__main__":

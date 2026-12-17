@@ -21,6 +21,7 @@ import torch
 
 from src.data.sync_loader import load_config
 from src.train import run_training
+from src.utils.power import prevent_system_sleep
 
 SCENARIOS = ("clean", "low_light", "blur_occlusion", "extreme")
 
@@ -171,13 +172,14 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
 
 def main(argv: Optional[Sequence[str]] = None) -> Dict[str, Any]:
     args = parse_args(argv)
-    return run_multiseed_experiment(
-        config_path=args.config,
-        seeds=args.seeds,
-        dummy_mode=args.dummy,
-        skip_existing=not args.no_skip_existing,
-        resume=not args.no_resume,
-    )
+    with prevent_system_sleep(enabled=not args.dummy):
+        return run_multiseed_experiment(
+            config_path=args.config,
+            seeds=args.seeds,
+            dummy_mode=args.dummy,
+            skip_existing=not args.no_skip_existing,
+            resume=not args.no_resume,
+        )
 
 
 if __name__ == "__main__":

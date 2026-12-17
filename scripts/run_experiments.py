@@ -22,6 +22,7 @@ from src.data.sync_loader import load_config
 from src.evaluate import evaluate_all_scenarios
 from src.fusion import build_model
 from src.train import run_training
+from src.utils.power import prevent_system_sleep
 
 # Canonical benchmark registry (E01-E05 & Ablations A01-A04)
 EXPERIMENT_REGISTRY: Dict[str, Dict[str, Any]] = {
@@ -185,74 +186,75 @@ def main(argv: Optional[Sequence[str]] = None) -> List[Dict[str, Any]]:
     print(f"=== Benchmark Runner | device={device} | dummy={args.dummy} | exps={args.exps} ===")
     all_evals: List[Dict[str, Any]] = []
 
-    for exp_id in args.exps:
-        out_json = results_dir / f"{exp_id}_eval.json"
-        if args.skip_existing and out_json.exists():
-            print(f"\n[SKIP] {exp_id} already evaluated at {out_json}")
-            with out_json.open("r", encoding="utf-8") as f:
-                all_evals.append(json.load(f))
-            continue
+    with prevent_system_sleep(enabled=not args.dummy):
+        for exp_id in args.exps:
+            out_json = results_dir / f"{exp_id}_eval.json"
+            if args.skip_existing and out_json.exists():
+                print(f"\n[SKIP] {exp_id} already evaluated at {out_json}")
+                with out_json.open("r", encoding="utf-8") as f:
+                    all_evals.append(json.load(f))
+                continue
 
-        spec = EXPERIMENT_REGISTRY[exp_id]
-        cfg = build_experiment_config(
-            exp_id=exp_id,
-            epochs_override=args.epochs,
-            batch_size_override=args.batch_size,
-            no_pretrained=args.no_pretrained,
-            no_amp=args.no_amp,
-            results_dir=args.results_dir,
-            checkpoints_root=args.checkpoints_root,
-        )
+            spec = EXPERIMENT_REGISTRY[exp_id]
+            cfg = build_experiment_config(
+                exp_id=exp_id,
+                epochs_override=args.epochs,
+                batch_size_override=args.batch_size,
+                no_pretrained=args.no_pretrained,
+                no_amp=args.no_amp,
+                results_dir=args.results_dir,
+                checkpoints_root=args.checkpoints_root,
+            )
 
-        print(f"\n==================== [{exp_id}] {cfg['exp_name']} ====================")
-        if device.type == "cuda":
-            torch.cuda.reset_peak_memory_stats(device)
-        t0 = time.perf_counter()
+            print(f"\n==================== [{exp_id}] {cfg['exp_name']} ====================")
+            if device.type == "cuda":
+                torch.cuda.reset_peak_memory_stats(device)
+            t0 = time.perf_counter()
 
-        best_ckpt_path = Path(cfg["training"]["checkpoint_dir"]) / "best.pt"
-        if not args.eval_only:
-            summary = run_training(
-                cfg=cfg,
-                dummy_mode=args.dummy,
+            best_ckpt_path = Path(cfg["training"]["checkpoint_dir"]) / "best.pt"
+            if not args.eval_only:
+                summary = run_training(
+                    cfg=cfg,
+                    dummy_mode=args.dummy,
+                    device=device,
+                    eval_after_train=False,
+                    config_label=spec["config"],
+                    show_progress=True,
+                    resume=not args.no_resume,
+                )
+                best_ckpt_path = Path(summary["best_checkpoint"])
+
+            if not best_ckpt_path.exists():
+                raise FileNotFoundError(f"Checkpoint not found for {exp_id}: {best_ckpt_path}")
+
+            ckpt = torch.load(best_ckpt_path, map_location=device, weights_only=False)
+            model = build_model(ckpt["config"]).to(device)
+            model.load_state_dict(ckpt["model_state_dict"])
+
+            eval_res = evaluate_all_scenarios(
+                model=model,
+                cfg=ckpt["config"],
                 device=device,
-                eval_after_train=False,
+                dummy_mode=args.dummy,
+                run_occlusion_sweep=bool(spec["occlusion_sweep"]),
                 config_label=spec["config"],
                 show_progress=True,
-                resume=not args.no_resume,
             )
-            best_ckpt_path = Path(summary["best_checkpoint"])
+            eval_res["elapsed_sec"] = round(time.perf_counter() - t0, 2)
+            if device.type == "cuda":
+                eval_res["peak_vram_mib"] = round(torch.cuda.max_memory_allocated(device) / (1024**2), 1)
 
-        if not best_ckpt_path.exists():
-            raise FileNotFoundError(f"Checkpoint not found for {exp_id}: {best_ckpt_path}")
+            with out_json.open("w", encoding="utf-8") as f:
+                json.dump(eval_res, f, indent=2)
 
-        ckpt = torch.load(best_ckpt_path, map_location=device, weights_only=False)
-        model = build_model(ckpt["config"]).to(device)
-        model.load_state_dict(ckpt["model_state_dict"])
+            print(eval_res["markdown_row"])
+            all_evals.append(eval_res)
 
-        eval_res = evaluate_all_scenarios(
-            model=model,
-            cfg=ckpt["config"],
-            device=device,
-            dummy_mode=args.dummy,
-            run_occlusion_sweep=bool(spec["occlusion_sweep"]),
-            config_label=spec["config"],
-            show_progress=True,
-        )
-        eval_res["elapsed_sec"] = round(time.perf_counter() - t0, 2)
-        if device.type == "cuda":
-            eval_res["peak_vram_mib"] = round(torch.cuda.max_memory_allocated(device) / (1024**2), 1)
-
-        with out_json.open("w", encoding="utf-8") as f:
-            json.dump(eval_res, f, indent=2)
-
-        print(eval_res["markdown_row"])
-        all_evals.append(eval_res)
-
-        del model, ckpt
-        gc.collect()
-        if device.type == "cuda":
-            torch.cuda.synchronize(device)
-            torch.cuda.empty_cache()
+            del model, ckpt
+            gc.collect()
+            if device.type == "cuda":
+                torch.cuda.synchronize(device)
+                torch.cuda.empty_cache()
 
     print("\n=== Completed Runs ===")
     for res in all_evals:

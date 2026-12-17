@@ -29,6 +29,7 @@ from tqdm import tqdm
 
 from src.data.audio_features import FOAFeatureExtractor, load_foa_wav
 from src.data.sync_loader import _get_wav_duration_sec, load_config
+from src.utils.power import prevent_system_sleep
 
 JPACK_MAGIC = b"JPK1"
 
@@ -220,38 +221,39 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     root_dir = Path(ds_cfg["root_dir"])
     cache_root = root_dir / "_cache"
 
-    if "audio" in args.only:
-        audio_root = root_dir / ds_cfg["audio_dir"]
-        foa_cache_dir = cache_root / "foa_feats"
-        wavs = sorted(audio_root.rglob("*.wav"))
-        print(f"[CACHE] Pre-extracting 7-ch FOA features for {len(wavs)} recordings -> {foa_cache_dir}")
-        tasks = [(str(w), str(foa_cache_dir / f"{w.stem}.pt"), cfg) for w in wavs]
-        with ProcessPoolExecutor(max_workers=max(1, args.workers)) as pool:
-            futs = [pool.submit(_audio_worker, t) for t in tasks]
-            for fut in tqdm(as_completed(futs), total=len(futs), desc="Cache FOA"):
-                fut.result()
-        print("[OK] FOA feature cache ready.")
+    with prevent_system_sleep():
+        if "audio" in args.only:
+            audio_root = root_dir / ds_cfg["audio_dir"]
+            foa_cache_dir = cache_root / "foa_feats"
+            wavs = sorted(audio_root.rglob("*.wav"))
+            print(f"[CACHE] Pre-extracting 7-ch FOA features for {len(wavs)} recordings -> {foa_cache_dir}")
+            tasks = [(str(w), str(foa_cache_dir / f"{w.stem}.pt"), cfg) for w in wavs]
+            with ProcessPoolExecutor(max_workers=max(1, args.workers)) as pool:
+                futs = [pool.submit(_audio_worker, t) for t in tasks]
+                for fut in tqdm(as_completed(futs), total=len(futs), desc="Cache FOA"):
+                    fut.result()
+            print("[OK] FOA feature cache ready.")
 
-    if "video" in args.only:
-        video_root = root_dir / ds_cfg["video_dir"]
-        vid_cache_dir = cache_root / "video_224_10fps"
-        mp4s = sorted(video_root.rglob("*.mp4"))
-        print(f"[CACHE] Pre-packing 224x224@{ds_cfg['video_fps']}FPS JPEG frames for {len(mp4s)} videos -> {vid_cache_dir}")
-        tasks_v = [
-            (
-                str(m),
-                str(vid_cache_dir / f"{m.stem}.jpack"),
-                int(ds_cfg["video_fps"]),
-                int(ds_cfg["image_size"]),
-                int(args.jpeg_quality),
-            )
-            for m in mp4s
-        ]
-        with ProcessPoolExecutor(max_workers=max(1, args.workers)) as pool:
-            futs_v = [pool.submit(_video_worker, t) for t in tasks_v]
-            for fut in tqdm(as_completed(futs_v), total=len(futs_v), desc="Cache Video"):
-                fut.result()
-        print("[OK] Video 224x224@10FPS jpack cache ready.")
+        if "video" in args.only:
+            video_root = root_dir / ds_cfg["video_dir"]
+            vid_cache_dir = cache_root / "video_224_10fps"
+            mp4s = sorted(video_root.rglob("*.mp4"))
+            print(f"[CACHE] Pre-packing 224x224@{ds_cfg['video_fps']}FPS JPEG frames for {len(mp4s)} videos -> {vid_cache_dir}")
+            tasks_v = [
+                (
+                    str(m),
+                    str(vid_cache_dir / f"{m.stem}.jpack"),
+                    int(ds_cfg["video_fps"]),
+                    int(ds_cfg["image_size"]),
+                    int(args.jpeg_quality),
+                )
+                for m in mp4s
+            ]
+            with ProcessPoolExecutor(max_workers=max(1, args.workers)) as pool:
+                futs_v = [pool.submit(_video_worker, t) for t in tasks_v]
+                for fut in tqdm(as_completed(futs_v), total=len(futs_v), desc="Cache Video"):
+                    fut.result()
+            print("[OK] Video 224x224@10FPS jpack cache ready.")
 
     return 0
 

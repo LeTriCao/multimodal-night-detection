@@ -27,6 +27,7 @@ from src.data.degradation import VALID_SCENARIOS
 from src.data.sync_loader import SyncDataset, load_config
 from src.fusion import MultimodalSystem, build_model
 from src.metrics import ACCDOAMetrics
+from src.utils.power import prevent_system_sleep
 
 
 @torch.no_grad()
@@ -287,15 +288,16 @@ def main(argv: Optional[Sequence[str]] = None) -> Dict[str, Any]:
     else:
         model = build_model(cfg).to(device)
 
-    results = evaluate_all_scenarios(
-        model=model,
-        cfg=cfg,
-        device=device,
-        dummy_mode=args.dummy,
-        run_occlusion_sweep=args.occlusion_sweep,
-        config_label=args.config,
-        show_progress=True,
-    )
+    with prevent_system_sleep(enabled=not args.dummy):
+        results = evaluate_all_scenarios(
+            model=model,
+            cfg=cfg,
+            device=device,
+            dummy_mode=args.dummy,
+            run_occlusion_sweep=args.occlusion_sweep,
+            config_label=args.config,
+            show_progress=True,
+        )
 
     out_path = Path(
         args.output_json

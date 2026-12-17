@@ -28,6 +28,7 @@ from src.data.sync_loader import build_dataloaders, load_config
 from src.evaluate import evaluate_all_scenarios, evaluate_loader
 from src.fusion import VALID_MODEL_TYPES, MultimodalSystem, build_model
 from src.losses import ModalityDropout, MultimodalACCDOALoss
+from src.utils.power import prevent_system_sleep
 
 
 def set_seed(seed: int = 42) -> None:
@@ -533,15 +534,16 @@ def main(argv: Optional[Sequence[str]] = None) -> Dict[str, Any]:
         cfg.setdefault("training", {})["amp"] = False
 
     device_str = args.device or ("cuda" if torch.cuda.is_available() else "cpu")
-    return run_training(
-        cfg=cfg,
-        dummy_mode=args.dummy,
-        device=torch.device(device_str),
-        eval_after_train=args.eval_after_train,
-        config_label=args.config,
-        show_progress=True,
-        resume=args.resume,
-    )
+    with prevent_system_sleep(enabled=not args.dummy):
+        return run_training(
+            cfg=cfg,
+            dummy_mode=args.dummy,
+            device=torch.device(device_str),
+            eval_after_train=args.eval_after_train,
+            config_label=args.config,
+            show_progress=True,
+            resume=args.resume,
+        )
 
 
 if __name__ == "__main__":
