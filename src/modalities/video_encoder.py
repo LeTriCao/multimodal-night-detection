@@ -208,7 +208,13 @@ class VideoEncoder(nn.Module):
         )
 
     def enable_channels_last(self) -> None:
-        """Convert 4D Conv2D submodules to `channels_last` for lossless CUDA TensorCore throughput."""
+        """Convert 4D Conv2D submodules to `channels_last` for lossless CUDA TensorCore throughput.
+
+        Only applies to standard 3-channel inputs: on Ada Lovelace / Ampere GPUs, cuDNN
+        falls back to a slow reference kernel (~3.7x slower) for NHWC Conv2d with `in_channels=5`.
+        """
+        if self.in_channels != 3:
+            return
         self.backbone.to(memory_format=torch.channels_last)
         self.spatial_reducer.to(memory_format=torch.channels_last)
         if self.spatial_token_proj is not None:

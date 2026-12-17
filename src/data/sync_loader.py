@@ -624,7 +624,7 @@ class SyncDataset(Dataset):
             self._person_prior_cache.move_to_end(cache_path)
             return obj
         obj = torch.load(cache_path, map_location="cpu", weights_only=True)
-        while len(self._person_prior_cache) >= 64:
+        while len(self._person_prior_cache) >= 256:
             self._person_prior_cache.popitem(last=False)
         self._person_prior_cache[cache_path] = obj
         return obj
@@ -690,7 +690,6 @@ class SyncDataset(Dataset):
                     image_size=self.image_size,
                     cap_cache=self._video_cap_cache,
                 )
-            video = normalize_imagenet(video_01, self.imagenet_mean, self.imagenet_std)
             use_deg_prior_cache = (
                 self.use_person_prior
                 and self.split == "val"
@@ -700,9 +699,15 @@ class SyncDataset(Dataset):
                 and entry.get("deg_prior_path") is not None
             )
             if self.use_person_prior and not use_deg_prior_cache:
-                prior_map = self._build_clean_prior_map(entry, start_frame)
-                motion_map = compute_frame_diff_motion(video_01)
-                video = torch.cat([video, prior_map, motion_map], dim=1)
+                out_5ch = torch.empty(
+                    (self.num_frames, 5, self.image_size, self.image_size), dtype=torch.float32
+                )
+                out_5ch[:, :3] = normalize_imagenet(video_01, self.imagenet_mean, self.imagenet_std)
+                out_5ch[:, 3:4] = self._build_clean_prior_map(entry, start_frame)
+                out_5ch[:, 4:5] = compute_frame_diff_motion(video_01)
+                video = out_5ch
+            else:
+                video = normalize_imagenet(video_01, self.imagenet_mean, self.imagenet_std)
         else:
             # Lightweight placeholder avoids copying ~12 MB of unused zeros/clip over IPC for audio_only
             video = torch.zeros((1,), dtype=torch.float32)

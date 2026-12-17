@@ -142,14 +142,14 @@ def apply_video_acs(
     if not flip and rot_k == 0:
         return video
 
-    width = video.shape[-1]
-    idx = torch.arange(width, device=video.device)
+    out = video
     if flip:
-        idx = torch.flip(idx, dims=[0])
+        out = torch.flip(out, dims=[-1])
     if rot_k != 0:
+        width = out.shape[-1]
         shift = -int(round(rot_k * width / 4.0))
-        idx = torch.roll(idx, shifts=shift, dims=0)
-    return torch.index_select(video, dim=-1, index=idx)
+        out = torch.roll(out, shifts=shift, dims=-1)
+    return out
 
 
 def apply_target_acs(
