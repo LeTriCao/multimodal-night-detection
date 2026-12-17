@@ -25,50 +25,60 @@ def render_person_prior_heatmap(
     device: Optional[torch.device] = None,
     dtype: torch.dtype = torch.float32,
 ) -> torch.Tensor:
-    """Rasterize per-frame normalized person boxes `[K_t, 5]` into `[T, 1, H, W]` heatmap in `[0, 1]`.
+    """Vectorized rasterizer of per-frame person boxes `[K_t, 5]` into `[T, 1, H, W]` in `[0, 1]`.
 
     Each box row is `[cx, cy, w, h, conf]` in normalized `[0, 1]` image coordinates.
     Horizontal distance wraps periodically across the 360-degree equirectangular seam.
     """
     t_steps = len(boxes_per_frame)
     h = w = int(image_size)
-    heatmap = torch.zeros((t_steps, 1, h, w), device=device, dtype=dtype)
     if t_steps == 0:
-        return heatmap
+        return torch.zeros((0, 1, h, w), device=device, dtype=dtype)
 
-    xs = torch.linspace(0.0, 1.0, w, device=device, dtype=dtype)  # [W]
-    ys = torch.linspace(0.0, 1.0, h, device=device, dtype=dtype)  # [H]
-
+    all_b = []
+    frame_ids = []
     for t, boxes in enumerate(boxes_per_frame):
         if boxes is None or boxes.numel() == 0:
             continue
         b_t = boxes.to(device=device, dtype=dtype)
         if b_t.ndim == 1:
             b_t = b_t.unsqueeze(0)
+        valid = b_t[:, 4] > 1e-4
+        if torch.any(valid):
+            b_v = b_t[valid]
+            all_b.append(b_v)
+            frame_ids.append(torch.full((b_v.shape[0],), t, device=device, dtype=torch.long))
 
-        frame_map = heatmap[t, 0]  # [H, W] view
-        for i in range(b_t.shape[0]):
-            cx = float(b_t[i, 0].item())
-            cy = float(b_t[i, 1].item())
-            bw = float(b_t[i, 2].item())
-            bh = float(b_t[i, 3].item())
-            conf = max(0.0, min(1.0, float(b_t[i, 4].item())))
-            if conf <= 1e-4:
-                continue
+    out_hw = torch.zeros((t_steps, h, w), device=device, dtype=dtype)
+    if not all_b:
+        return out_hw.unsqueeze(1)
 
-            sx = max(min_sigma_x, sigma_scale * bw)
-            sy = max(min_sigma_y, sigma_scale * bh)
+    xs = torch.linspace(0.0, 1.0, w, device=device, dtype=dtype)  # [W]
+    ys = torch.linspace(0.0, 1.0, h, device=device, dtype=dtype)  # [H]
 
-            dx = torch.abs(xs - cx)
-            dx = torch.minimum(dx, 1.0 - dx)  # 360-deg periodic wrap
-            dy = ys - cy
+    b_cat = torch.cat(all_b, dim=0)  # [N, 5]
+    f_idx = torch.cat(frame_ids, dim=0)  # [N]
 
-            gx = torch.exp(-0.5 * (dx / sx).pow(2))  # [W]
-            gy = torch.exp(-0.5 * (dy / sy).pow(2))  # [H]
-            blob = conf * (gy.unsqueeze(1) * gx.unsqueeze(0))  # [H, W]
-            torch.maximum(frame_map, blob, out=frame_map)
+    cx = b_cat[:, 0:1]
+    cy = b_cat[:, 1:2]
+    sx = (b_cat[:, 2:3] * float(sigma_scale)).clamp(min=float(min_sigma_x))
+    sy = (b_cat[:, 3:4] * float(sigma_scale)).clamp(min=float(min_sigma_y))
+    conf = b_cat[:, 4:5].clamp(0.0, 1.0)
 
-    return heatmap.clamp(0.0, 1.0)
+    dx = (xs.unsqueeze(0) - cx).abs()
+    dx = torch.minimum(dx, 1.0 - dx)  # 360-deg periodic wrap
+    gx = torch.exp(-0.5 * (dx / sx).pow(2))  # [N, W]
+    gy = torch.exp(-0.5 * ((ys.unsqueeze(0) - cy) / sy).pow(2)) * conf  # [N, H]
+
+    # Process in cache-friendly chunks to keep peak working set inside CPU L3 cache
+    n_total = b_cat.shape[0]
+    chunk = 16
+    for start in range(0, n_total, chunk):
+        end = min(start + chunk, n_total)
+        blobs = gy[start:end].unsqueeze(2) * gx[start:end].unsqueeze(1)  # [c, H, W]
+        out_hw.index_reduce_(0, f_idx[start:end], blobs, "amax", include_self=True)
+
+    return out_hw.unsqueeze(1).clamp(0.0, 1.0)
 
 
 def compute_frame_diff_motion(
