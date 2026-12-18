@@ -1,0 +1,64 @@
+{
+  "exp_id": "A2_S3",
+  "exp_name": "SOTA Baseline: Evidential / TMC Fusion",
+  "model_type": "evidential_fusion",
+  "seed": 42,
+  "dummy_mode": false,
+  "scenarios": {
+    "clean": {
+      "f1": 0.6778096224400504,
+      "precision": 0.7191407447787128,
+      "recall": 0.6409711361807443,
+      "le_deg": 17.178399073268764,
+      "tp": 42215.0,
+      "fp": 16487.0,
+      "fn": 23646.0,
+      "matched_active_frames": 54502.0,
+      "total_frames": 115200.0,
+      "mean_w_video": 0.2822725608613756,
+      "mean_w_audio": 0.7177313492033217
+    },
+    "low_light": {
+      "f1": 0.6761134244232991,
+      "precision": 0.7063065447147748,
+      "recall": 0.6483958640166411,
+      "le_deg": 18.423233231771018,
+      "tp": 42704.0,
+      "fp": 17757.0,
+      "fn": 23157.0,
+      "matched_active_frames": 55989.0,
+      "total_frames": 115200.0,
+      "mean_w_video": 0.20038067552778455,
+      "mean_w_audio": 0.7996209012137518
+    },
+    "blur_occlusion": {
+      "f1": 0.6561594641488117,
+      "precision": 0.7002790505391532,
+      "recall": 0.6172697043774009,
+      "le_deg": 18.698144840953574,
+      "tp": 40654.0,
+      "fp": 17400.0,
+      "fn": 25207.0,
+      "matched_active_frames": 53912.0,
+      "total_frames": 115200.0,
+      "mean_w_video": 0.29096702734629315,
+      "mean_w_audio": 0.7090362180603875
+    },
+    "extreme": {
+      "f1": 0.5772480478282088,
+      "precision": 0.5798391420911528,
+      "recall": 0.5746800078954161,
+      "le_deg": 22.480669631082602,
+      "tp": 37849.0,
+      "fp": 27426.0,
+      "fn": 28012.0,
+      "matched_active_frames": 54209.0,
+      "total_frames": 115200.0,
+      "mean_w_video": 0.23128458393944634,
+      "mean_w_audio": 0.7687158886591593
+    }
+  },
+  "occlusion_sweep": {},
+  "fps": 2036.457165286952,
+  "markdown_row": "| `A2_S3` | SOTA Baseline: Evidential / TMC Fusion | 67.8% / 17.2\u00b0 | 67.6% / 18.4\u00b0 | 65.6% / 18.7\u00b0 | 57.7% / 22.5\u00b0 | 2036.5 | `configs/q2_baselines/evidential.yaml` |"
+}
