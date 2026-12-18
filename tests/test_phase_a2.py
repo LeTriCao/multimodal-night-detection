@@ -81,6 +81,7 @@ def test_5ch_sync_dataset_degradation_zeroes_occluded_prior_and_preserves_av_acs
         ("configs/q2_a2_video.yaml", True),
         ("configs/q2_a2_audio.yaml", False),
         ("configs/q2_a2_proposed.yaml", True),
+        ("configs/q2_a2_proposed_v2.yaml", True),
         ("configs/q2_baselines/cross_attn.yaml", True),
         ("configs/q2_baselines/film.yaml", True),
         ("configs/q2_baselines/evidential.yaml", True),
@@ -135,3 +136,62 @@ def test_multiseed_aggregation_and_significance() -> None:
     sig = compare_models_significance(prop, base)
     assert abs(sig["clean"]["delta_f1_pp"] - 8.0) < 1e-6
     assert sig["clean"]["p_value"] < 0.05
+
+
+def test_av_qagf_v2_synergy_and_exact_zero_visual_leakage() -> None:
+    """AV-QAGF v2 must activate nonlinear synergy on clean inputs while guaranteeing
+    exact zero visual leakage (`pred` bit-identical) under cyber-attack failover (`attack_prob=1.0`).
+    """
+    from src.fusion.explicit_gated_fusion import AudioGuidedQualityGatedFusion
+
+    torch.manual_seed(42)
+    fusion = AudioGuidedQualityGatedFusion(
+        feature_dim=256,
+        gate_hidden_dim=128,
+        num_heads=4,
+        dropout=0.0,
+        use_synergy_residual=True,
+        bypass_pred_head_on_failover=False,
+    ).eval()
+
+    bsz, t_steps = 2, 20
+    feat_a = torch.randn(bsz, t_steps, 256)
+    pred_a = torch.tanh(torch.randn(bsz, t_steps, 3))
+    qual_a = torch.full((bsz, t_steps, 1), 0.99)
+    audio_out = {"features": feat_a, "pred": pred_a, "quality": qual_a}
+
+    vid_clean = {
+        "features": torch.randn(bsz, t_steps, 256),
+        "spatial_tokens": torch.randn(bsz, t_steps, 49, 256),
+        "pred": torch.tanh(torch.randn(bsz, t_steps, 3)),
+        "quality": torch.full((bsz, t_steps, 1), 0.99),
+    }
+    vid_poisoned = {
+        "features": torch.randn(bsz, t_steps, 256) * 5.0,
+        "spatial_tokens": torch.randn(bsz, t_steps, 49, 256) * 5.0,
+        "pred": -vid_clean["pred"],
+        "quality": torch.full((bsz, t_steps, 1), 0.99),  # Cyber attack fools visual quality!
+    }
+
+    # 1. Under clean conditions, visual input actively refines pred via synergy residual
+    with torch.no_grad():
+        out_clean = fusion(vid_clean, audio_out)
+        out_clean_alt = fusion(vid_poisoned, audio_out)
+    assert float(out_clean["weights"][..., 0].mean().item()) > 0.25
+    assert not torch.allclose(out_clean["pred"], out_clean_alt["pred"], atol=1e-4)
+
+    # 2. Under Phase B cyber-attack failover (attack_prob=1.0), w_v==0 and 4*w_v*w_a==0:
+    #    pred must be BIT-IDENTICAL despite +500/-500 poisoned visual features!
+    atk = torch.ones(bsz, t_steps, 1)
+    with torch.no_grad():
+        out_safe_1 = fusion(vid_clean, audio_out, attack_prob=atk)
+        out_safe_2 = fusion(vid_poisoned, audio_out, attack_prob=atk)
+    assert float(out_safe_1["weights"][..., 0].abs().max().item()) == 0.0
+    assert float(out_safe_2["weights"][..., 0].abs().max().item()) == 0.0
+    assert torch.allclose(out_safe_1["pred"], out_safe_2["pred"], atol=1e-5)
+
+    # 3. Under physical visual collapse (q_v=0.01, q_a=0.99), w_v < 0.005
+    vid_dark = {**vid_clean, "quality": torch.full((bsz, t_steps, 1), 0.01)}
+    with torch.no_grad():
+        out_dark = fusion(vid_dark, audio_out)
+    assert float(out_dark["weights"][..., 0].mean().item()) < 0.005

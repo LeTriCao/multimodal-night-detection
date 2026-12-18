@@ -214,6 +214,8 @@ class AudioGuidedQualityGatedFusion(ExplicitQualityBiasedGatedFusion):
         failover_slope: float = 0.02,
         audio_healthy_threshold: float = 0.50,
         eps: float = 1e-4,
+        use_synergy_residual: bool = False,
+        bypass_pred_head_on_failover: bool = True,
     ) -> None:
         super().__init__(
             feature_dim=feature_dim,
@@ -231,6 +233,9 @@ class AudioGuidedQualityGatedFusion(ExplicitQualityBiasedGatedFusion):
             audio_healthy_threshold=audio_healthy_threshold,
             eps=eps,
         )
+        self.use_synergy_residual = bool(use_synergy_residual)
+        self.bypass_pred_head_on_failover = bool(bypass_pred_head_on_failover)
+
         self.token_norm = nn.LayerNorm(self.feature_dim)
         self.spatial_cross_attn = nn.MultiheadAttention(
             embed_dim=self.feature_dim,
@@ -239,6 +244,19 @@ class AudioGuidedQualityGatedFusion(ExplicitQualityBiasedGatedFusion):
             batch_first=True,
         )
         self.guided_norm = nn.LayerNorm(self.feature_dim)
+
+        self.synergy_mlp: Optional[nn.Sequential] = None
+        if self.use_synergy_residual:
+            self.synergy_mlp = nn.Sequential(
+                nn.Linear(self.feature_dim * 2, self.feature_dim),
+                nn.LayerNorm(self.feature_dim),
+                nn.GELU(),
+                nn.Dropout(p=dropout),
+                nn.Linear(self.feature_dim, self.feature_dim),
+            )
+            # Gentle initialization keeps Stage-1 warm-start stable while providing immediate gradients.
+            nn.init.xavier_uniform_(self.synergy_mlp[-1].weight, gain=0.1)
+            nn.init.zeros_(self.synergy_mlp[-1].bias)
 
     @classmethod
     def from_config(cls, cfg: Dict[str, Any]) -> "AudioGuidedQualityGatedFusion":
@@ -259,6 +277,8 @@ class AudioGuidedQualityGatedFusion(ExplicitQualityBiasedGatedFusion):
             failover_slope=float(f_cfg.get("failover_slope", 0.02)),
             audio_healthy_threshold=float(f_cfg.get("audio_healthy_threshold", 0.50)),
             eps=float(f_cfg.get("eps", 1e-4)),
+            use_synergy_residual=bool(f_cfg.get("use_synergy_residual", False)),
+            bypass_pred_head_on_failover=bool(f_cfg.get("bypass_pred_head_on_failover", True)),
         )
 
     def forward(
@@ -316,8 +336,19 @@ class AudioGuidedQualityGatedFusion(ExplicitQualityBiasedGatedFusion):
         failover_cast = failover_mask.to(dtype=feat_v.dtype)
 
         fused_feat = w_v_cast * feat_v + w_a_cast * feat_a
+        if self.synergy_mlp is not None:
+            # Quality-gated nonlinear cross-modal synergy:
+            # Equals 1.0 at balanced clean fusion (w_v=w_a=0.5) and vanishes
+            # identically to 0.0 when either stream collapses or is attacked.
+            synergy_gate = (4.0 * w_v * w_a).to(dtype=feat_v.dtype)
+            synergy_in = torch.cat([w_v_cast * feat_v, w_a_cast * feat_a], dim=-1)
+            fused_feat = fused_feat + synergy_gate * self.synergy_mlp(synergy_in)
+
         pred_fusion = self.pred_head(fused_feat)
-        pred = (1.0 - failover_cast) * pred_fusion + failover_cast * audio_out["pred"]
+        if self.bypass_pred_head_on_failover:
+            pred = (1.0 - failover_cast) * pred_fusion + failover_cast * audio_out["pred"]
+        else:
+            pred = pred_fusion
 
         out: Dict[str, torch.Tensor] = {
             "pred": pred,
