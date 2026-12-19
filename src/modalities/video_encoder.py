@@ -80,6 +80,7 @@ class VideoEncoder(nn.Module):
         spatial_channels: int = 32,
         in_channels: int = 3,
         return_spatial_tokens: bool = False,
+        detach_quality_features: bool = False,
     ) -> None:
         super().__init__()
         self.feature_dim = int(feature_dim)
@@ -87,6 +88,7 @@ class VideoEncoder(nn.Module):
         self.spatial_channels = int(spatial_channels)
         self.in_channels = int(in_channels)
         self.return_spatial_tokens = bool(return_spatial_tokens)
+        self.detach_quality_features = bool(detach_quality_features)
         self._backbone_frozen = False
 
         weights = ResNet18_Weights.DEFAULT if pretrained else None
@@ -205,6 +207,7 @@ class VideoEncoder(nn.Module):
             dropout=float(v_cfg.get("dropout", 0.2)),
             in_channels=int(v_cfg.get("in_channels", 3)),
             return_spatial_tokens=bool(v_cfg.get("return_spatial_tokens", False)),
+            detach_quality_features=bool(v_cfg.get("detach_quality_features", False)),
         )
 
     def enable_channels_last(self) -> None:
@@ -265,7 +268,8 @@ class VideoEncoder(nn.Module):
         else:
             features, pred, spatial_tokens = self._forward_trunk(video)
 
-        quality_in = torch.cat([features, visual_cues], dim=-1)  # [B, T, 259]
+        q_feat = features.detach() if self.detach_quality_features else features
+        quality_in = torch.cat([q_feat, visual_cues], dim=-1)  # [B, T, 259]
         quality = self.quality_head(quality_in)  # [B, T, 1] in (0, 1)
 
         out: Dict[str, torch.Tensor] = {

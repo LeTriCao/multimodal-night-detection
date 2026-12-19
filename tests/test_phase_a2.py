@@ -82,6 +82,7 @@ def test_5ch_sync_dataset_degradation_zeroes_occluded_prior_and_preserves_av_acs
         ("configs/q2_a2_audio.yaml", False),
         ("configs/q2_a2_proposed.yaml", True),
         ("configs/q2_a2_proposed_v2.yaml", True),
+        ("configs/q2_a2_proposed_v3.yaml", True),
         ("configs/q2_baselines/cross_attn.yaml", True),
         ("configs/q2_baselines/film.yaml", True),
         ("configs/q2_baselines/evidential.yaml", True),
@@ -195,3 +196,77 @@ def test_av_qagf_v2_synergy_and_exact_zero_visual_leakage() -> None:
     with torch.no_grad():
         out_dark = fusion(vid_dark, audio_out)
     assert float(out_dark["weights"][..., 0].mean().item()) < 0.005
+
+
+def test_av_qagf_v3_detached_quality_grad_and_zero_leakage() -> None:
+    """AV-QAGF v3 must:
+    1. Stop quality-head gradients from reaching the localization backbones when `detach_quality_features=True`.
+    2. Guarantee bit-identical `pred` under `attack_prob=1.0` despite extreme poisoned visual inputs.
+    """
+    from src.fusion.explicit_gated_fusion import AudioGuidedQualityGatedFusion
+
+    cfg = copy.deepcopy(load_config("configs/q2_a2_proposed_v3.yaml"))
+    cfg["model"]["video"]["pretrained"] = False
+    model = build_model(cfg).train()
+
+    video = torch.randn(1, 20, 5, 224, 224)
+    audio = torch.randn(1, 7, 100, 64)
+    out = model(video=video, audio=audio)
+
+    # Backpropagate ONLY quality loss -> backbone trunks must get ZERO gradients, quality_heads get non-zero!
+    q_loss = out["video_out"]["quality"].mean() + out["audio_out"]["quality"].mean()
+    model.zero_grad()
+    q_loss.backward()
+
+    v_q_grad = sum(p.grad.abs().sum().item() for p in model.video_encoder.quality_head.parameters() if p.grad is not None)
+    a_q_grad = sum(p.grad.abs().sum().item() for p in model.audio_encoder.quality_head.parameters() if p.grad is not None)
+    v_trunk_grad = sum(
+        p.grad.abs().sum().item()
+        for n, p in model.video_encoder.named_parameters()
+        if not n.startswith("quality_head.") and p.grad is not None
+    )
+    a_trunk_grad = sum(
+        p.grad.abs().sum().item()
+        for n, p in model.audio_encoder.named_parameters()
+        if not n.startswith("quality_head.") and p.grad is not None
+    )
+    assert v_q_grad > 0.0 and a_q_grad > 0.0
+    assert v_trunk_grad == 0.0 and a_trunk_grad == 0.0
+
+    # Zero-leakage proof on Gated FusionMLP under attack_prob=1.0
+    torch.manual_seed(7)
+    fusion = AudioGuidedQualityGatedFusion(
+        feature_dim=256,
+        gate_hidden_dim=128,
+        num_heads=4,
+        dropout=0.0,
+        use_gated_fusion_mlp=True,
+        bypass_pred_head_on_failover=False,
+    ).eval()
+    bsz, t_steps = 2, 20
+    audio_out = {
+        "features": torch.randn(bsz, t_steps, 256),
+        "pred": torch.tanh(torch.randn(bsz, t_steps, 3)),
+        "quality": torch.full((bsz, t_steps, 1), 0.99),
+    }
+    vid_a = {
+        "features": torch.randn(bsz, t_steps, 256),
+        "spatial_tokens": torch.randn(bsz, t_steps, 49, 256),
+        "pred": torch.tanh(torch.randn(bsz, t_steps, 3)),
+        "quality": torch.full((bsz, t_steps, 1), 0.99),
+    }
+    vid_b = {
+        "features": torch.randn(bsz, t_steps, 256) * 10.0,
+        "spatial_tokens": torch.randn(bsz, t_steps, 49, 256) * 10.0,
+        "pred": -vid_a["pred"],
+        "quality": torch.full((bsz, t_steps, 1), 0.99),
+    }
+    atk = torch.ones(bsz, t_steps, 1)
+    with torch.no_grad():
+        c1 = fusion(vid_a, audio_out)
+        c2 = fusion(vid_b, audio_out)
+        s1 = fusion(vid_a, audio_out, attack_prob=atk)
+        s2 = fusion(vid_b, audio_out, attack_prob=atk)
+    assert not torch.allclose(c1["pred"], c2["pred"], atol=1e-4)
+    assert float(s1["weights"][..., 0].abs().max().item()) == 0.0
+    assert torch.allclose(s1["pred"], s2["pred"], atol=1e-5)

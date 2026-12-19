@@ -215,6 +215,7 @@ class AudioGuidedQualityGatedFusion(ExplicitQualityBiasedGatedFusion):
         audio_healthy_threshold: float = 0.50,
         eps: float = 1e-4,
         use_synergy_residual: bool = False,
+        use_gated_fusion_mlp: bool = False,
         bypass_pred_head_on_failover: bool = True,
     ) -> None:
         super().__init__(
@@ -234,6 +235,7 @@ class AudioGuidedQualityGatedFusion(ExplicitQualityBiasedGatedFusion):
             eps=eps,
         )
         self.use_synergy_residual = bool(use_synergy_residual)
+        self.use_gated_fusion_mlp = bool(use_gated_fusion_mlp)
         self.bypass_pred_head_on_failover = bool(bypass_pred_head_on_failover)
 
         self.token_norm = nn.LayerNorm(self.feature_dim)
@@ -258,6 +260,18 @@ class AudioGuidedQualityGatedFusion(ExplicitQualityBiasedGatedFusion):
             nn.init.xavier_uniform_(self.synergy_mlp[-1].weight, gain=0.1)
             nn.init.zeros_(self.synergy_mlp[-1].bias)
 
+        self.gated_fusion_mlp: Optional[nn.Sequential] = None
+        if self.use_gated_fusion_mlp:
+            # Strict superset of CrossModalAttnFusion's fusion_mlp with quality-modulated inputs:
+            # v_gated = (2*w_v)*feat_v vanishes identically to 0 when w_v == 0 (zero visual leakage!),
+            # while preserving full 512->256 nonlinear capacity across both clean and failover regimes.
+            self.gated_fusion_mlp = nn.Sequential(
+                nn.Linear(self.feature_dim * 2, self.feature_dim),
+                nn.LayerNorm(self.feature_dim),
+                nn.ReLU(inplace=True),
+                nn.Dropout(p=dropout),
+            )
+
     @classmethod
     def from_config(cls, cfg: Dict[str, Any]) -> "AudioGuidedQualityGatedFusion":
         f_cfg = cfg.get("fusion", cfg)
@@ -278,6 +292,7 @@ class AudioGuidedQualityGatedFusion(ExplicitQualityBiasedGatedFusion):
             audio_healthy_threshold=float(f_cfg.get("audio_healthy_threshold", 0.50)),
             eps=float(f_cfg.get("eps", 1e-4)),
             use_synergy_residual=bool(f_cfg.get("use_synergy_residual", False)),
+            use_gated_fusion_mlp=bool(f_cfg.get("use_gated_fusion_mlp", False)),
             bypass_pred_head_on_failover=bool(f_cfg.get("bypass_pred_head_on_failover", True)),
         )
 
@@ -335,14 +350,19 @@ class AudioGuidedQualityGatedFusion(ExplicitQualityBiasedGatedFusion):
         w_a_cast = weights[..., 1:2]
         failover_cast = failover_mask.to(dtype=feat_v.dtype)
 
-        fused_feat = w_v_cast * feat_v + w_a_cast * feat_a
-        if self.synergy_mlp is not None:
-            # Quality-gated nonlinear cross-modal synergy:
-            # Equals 1.0 at balanced clean fusion (w_v=w_a=0.5) and vanishes
-            # identically to 0.0 when either stream collapses or is attacked.
-            synergy_gate = (4.0 * w_v * w_a).to(dtype=feat_v.dtype)
-            synergy_in = torch.cat([w_v_cast * feat_v, w_a_cast * feat_a], dim=-1)
-            fused_feat = fused_feat + synergy_gate * self.synergy_mlp(synergy_in)
+        if self.gated_fusion_mlp is not None:
+            v_gated = (2.0 * w_v_cast) * feat_v
+            a_gated = (2.0 * w_a_cast) * feat_a
+            fused_feat = self.gated_fusion_mlp(torch.cat([v_gated, a_gated], dim=-1)) + w_a_cast * feat_a
+        else:
+            fused_feat = w_v_cast * feat_v + w_a_cast * feat_a
+            if self.synergy_mlp is not None:
+                # Quality-gated nonlinear cross-modal synergy:
+                # Equals 1.0 at balanced clean fusion (w_v=w_a=0.5) and vanishes
+                # identically to 0.0 when either stream collapses or is attacked.
+                synergy_gate = (4.0 * w_v * w_a).to(dtype=feat_v.dtype)
+                synergy_in = torch.cat([w_v_cast * feat_v, w_a_cast * feat_a], dim=-1)
+                fused_feat = fused_feat + synergy_gate * self.synergy_mlp(synergy_in)
 
         pred_fusion = self.pred_head(fused_feat)
         if self.bypass_pred_head_on_failover:

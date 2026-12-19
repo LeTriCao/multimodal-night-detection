@@ -165,11 +165,13 @@ class ResNetConformerAudioEncoder(nn.Module):
         conv_kernel: int = 7,
         dropout: float = 0.2,
         max_len: int = 64,
+        detach_quality_features: bool = False,
     ) -> None:
         super().__init__()
         self.in_channels = int(in_channels)
         self.feature_dim = int(feature_dim)
         self.d_model = int(d_model)
+        self.detach_quality_features = bool(detach_quality_features)
         self._backbone_frozen = False
 
         # Pooling schedule:
@@ -233,6 +235,7 @@ class ResNetConformerAudioEncoder(nn.Module):
             ffn_mult=int(a_cfg.get("ffn_mult", 2)),
             conv_kernel=int(a_cfg.get("conv_kernel", 7)),
             dropout=float(a_cfg.get("dropout", 0.2)),
+            detach_quality_features=bool(a_cfg.get("detach_quality_features", False)),
         )
 
     def enable_channels_last(self) -> None:
@@ -268,7 +271,8 @@ class ResNetConformerAudioEncoder(nn.Module):
             features, pred, t_steps = self._forward_trunk(audio)
 
         audio_cues = _compute_audio_quality_cues(audio, target_steps=t_steps)
-        quality = self.quality_head(torch.cat([features, audio_cues], dim=-1))
+        q_feat = features.detach() if self.detach_quality_features else features
+        quality = self.quality_head(torch.cat([q_feat, audio_cues], dim=-1))
         return {
             "features": features,
             "pred": pred,
