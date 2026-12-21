@@ -46,12 +46,31 @@ def _paired_ttest_pvalue(a: Sequence[float], b: Sequence[float]) -> float:
         return float(math.erfc(t_stat / math.sqrt(2.0)))
 
 
+def _wilcoxon_pvalue(a: Sequence[float], b: Sequence[float]) -> float:
+    """Two-sided Wilcoxon signed-rank p-value (exact for small n when scipy is available)."""
+    arr_a = np.asarray(a, dtype=np.float64)
+    arr_b = np.asarray(b, dtype=np.float64)
+    if arr_a.shape != arr_b.shape or arr_a.size < 2:
+        return 1.0
+    diff = arr_a - arr_b
+    if float(np.max(np.abs(diff))) < 1e-12:
+        return 1.0
+    try:
+        from scipy import stats
+
+        _, p_val = stats.wilcoxon(arr_a, arr_b, zero_method="wilcox", alternative="two-sided")
+        return float(p_val)
+    except Exception:
+        return _paired_ttest_pvalue(arr_a, arr_b)
+
+
 def aggregate_seed_results(eval_dicts: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
-    """Compute mean and sample std across seeds for all 4 scenarios & w_video."""
+    """Compute mean and sample std across seeds for all 4 scenarios, w_video, and optional occlusion sweep."""
     summary: Dict[str, Any] = {
         "num_seeds": len(eval_dicts),
         "seeds": [int(d.get("seed", 0)) for d in eval_dicts],
         "scenarios": {},
+        "occlusion_sweep": {},
     }
     for sc in SCENARIOS:
         f1s = [float(d["scenarios"][sc]["f1"]) * 100.0 for d in eval_dicts if sc in d.get("scenarios", {})]
@@ -69,7 +88,46 @@ def aggregate_seed_results(eval_dicts: Sequence[Dict[str, Any]]) -> Dict[str, An
             "w_v_std": float(np.std(wvs, ddof=ddof)),
             "f1_per_seed": f1s,
             "le_per_seed": les,
+            "w_v_per_seed": wvs,
         }
+
+    # Aggregate occlusion sweep curves when present across seeds
+    sweep_keys = sorted(
+        {k for d in eval_dicts if isinstance(d.get("occlusion_sweep"), dict) for k in d["occlusion_sweep"].keys()},
+        key=lambda x: float(x),
+    )
+    for k in sweep_keys:
+        f1s = [
+            float(d["occlusion_sweep"][k]["f1"]) * 100.0
+            for d in eval_dicts
+            if isinstance(d.get("occlusion_sweep"), dict) and k in d["occlusion_sweep"]
+        ]
+        les = [
+            float(d["occlusion_sweep"][k]["le_deg"])
+            for d in eval_dicts
+            if isinstance(d.get("occlusion_sweep"), dict) and k in d["occlusion_sweep"]
+        ]
+        wvs = [
+            float(d["occlusion_sweep"][k].get("mean_w_video", 0.0))
+            for d in eval_dicts
+            if isinstance(d.get("occlusion_sweep"), dict) and k in d["occlusion_sweep"]
+        ]
+        if f1s:
+            ddof = 1 if len(f1s) > 1 else 0
+            summary["occlusion_sweep"][k] = {
+                "f1_mean": float(np.mean(f1s)),
+                "f1_std": float(np.std(f1s, ddof=ddof)),
+                "le_mean": float(np.mean(les)),
+                "le_std": float(np.std(les, ddof=ddof)),
+                "w_v_mean": float(np.mean(wvs)),
+                "w_v_std": float(np.std(wvs, ddof=ddof)),
+            }
+
+    fps_vals = [float(d["fps"]) for d in eval_dicts if "fps" in d]
+    if fps_vals:
+        ddof = 1 if len(fps_vals) > 1 else 0
+        summary["fps_mean"] = float(np.mean(fps_vals))
+        summary["fps_std"] = float(np.std(fps_vals, ddof=ddof))
     return summary
 
 
@@ -77,18 +135,24 @@ def compare_models_significance(
     proposed_evals: Sequence[Dict[str, Any]],
     baseline_evals: Sequence[Dict[str, Any]],
 ) -> Dict[str, Dict[str, float]]:
-    """Compute per-scenario delta F1 (percentage points) and paired t-test p-value."""
+    """Compute per-scenario delta F1/LE and paired t-test + Wilcoxon signed-rank p-values."""
     prop_by_seed = {int(d["seed"]): d for d in proposed_evals}
     base_by_seed = {int(d["seed"]): d for d in baseline_evals}
     common_seeds = sorted(set(prop_by_seed) & set(base_by_seed))
 
     report: Dict[str, Dict[str, float]] = {}
     for sc in SCENARIOS:
-        p_vals = [float(prop_by_seed[s]["scenarios"][sc]["f1"]) * 100.0 for s in common_seeds]
-        b_vals = [float(base_by_seed[s]["scenarios"][sc]["f1"]) * 100.0 for s in common_seeds]
+        p_f1 = [float(prop_by_seed[s]["scenarios"][sc]["f1"]) * 100.0 for s in common_seeds]
+        b_f1 = [float(base_by_seed[s]["scenarios"][sc]["f1"]) * 100.0 for s in common_seeds]
+        p_le = [float(prop_by_seed[s]["scenarios"][sc]["le_deg"]) for s in common_seeds]
+        b_le = [float(base_by_seed[s]["scenarios"][sc]["le_deg"]) for s in common_seeds]
         report[sc] = {
-            "delta_f1_pp": float(np.mean(np.asarray(p_vals) - np.asarray(b_vals))) if common_seeds else 0.0,
-            "p_value": _paired_ttest_pvalue(p_vals, b_vals),
+            "delta_f1_pp": float(np.mean(np.asarray(p_f1) - np.asarray(b_f1))) if common_seeds else 0.0,
+            "p_value": _paired_ttest_pvalue(p_f1, b_f1),
+            "wilcoxon_p_value": _wilcoxon_pvalue(p_f1, b_f1),
+            "delta_le_deg": float(np.mean(np.asarray(p_le) - np.asarray(b_le))) if common_seeds else 0.0,
+            "p_value_le": _paired_ttest_pvalue(p_le, b_le),
+            "wilcoxon_p_value_le": _wilcoxon_pvalue(p_le, b_le),
             "n_paired_seeds": len(common_seeds),
         }
     return report
@@ -109,16 +173,27 @@ def run_multiseed_experiment(
     results_dir.mkdir(parents=True, exist_ok=True)
     device = device or torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
+    base_seed = int(base_cfg.get("seed", 42))
     per_seed_evals: List[Dict[str, Any]] = []
     for seed in seeds:
         seed_exp_id = f"{base_exp_id}_s{seed}"
         eval_json = results_dir / f"{seed_exp_id}_eval.json"
+        base_eval_json = results_dir / f"{base_exp_id}_eval.json"
 
         if skip_existing and eval_json.exists():
             print(f"[SKIP] {seed_exp_id} already evaluated at {eval_json}")
             with eval_json.open("r", encoding="utf-8") as f:
                 per_seed_evals.append(json.load(f))
             continue
+
+        # Reuse already-completed primary seed evaluation (e.g., results/A2_Full_eval.json for seed=42)
+        if skip_existing and not dummy_mode and int(seed) == base_seed and base_eval_json.exists():
+            with base_eval_json.open("r", encoding="utf-8") as f:
+                existing_data = json.load(f)
+            if int(existing_data.get("seed", -1)) == int(seed):
+                print(f"[REUSE] Reusing existing seed={seed} evaluation from {base_eval_json}")
+                per_seed_evals.append(existing_data)
+                continue
 
         cfg = copy.deepcopy(base_cfg)
         cfg["seed"] = int(seed)
