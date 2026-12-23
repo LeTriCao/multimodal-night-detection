@@ -21,12 +21,13 @@ from typing import Any, Dict, Tuple
 
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 
 from src.modalities.audio_encoder import _compute_audio_quality_cues
 
 
 class _ResConvBlock2D(nn.Module):
-    """2D residual block with BatchNorm + ReLU + MaxPool2d downsampling."""
+    """2D residual block with BatchNorm + ReLU + MaxPool2d downsampling (optional causal time pad)."""
 
     def __init__(
         self,
@@ -34,11 +35,14 @@ class _ResConvBlock2D(nn.Module):
         out_ch: int,
         pool_size: Tuple[int, int],
         dropout: float = 0.1,
+        causal: bool = False,
     ) -> None:
         super().__init__()
-        self.conv1 = nn.Conv2d(in_ch, out_ch, kernel_size=3, padding=1, bias=False)
+        self.causal = bool(causal)
+        conv_pad = (0, 1) if self.causal else (1, 1)
+        self.conv1 = nn.Conv2d(in_ch, out_ch, kernel_size=3, padding=conv_pad, bias=False)
         self.bn1 = nn.BatchNorm2d(out_ch)
-        self.conv2 = nn.Conv2d(out_ch, out_ch, kernel_size=3, padding=1, bias=False)
+        self.conv2 = nn.Conv2d(out_ch, out_ch, kernel_size=3, padding=conv_pad, bias=False)
         self.bn2 = nn.BatchNorm2d(out_ch)
         self.skip = (
             nn.Identity()
@@ -54,8 +58,10 @@ class _ResConvBlock2D(nn.Module):
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         residual = self.skip(x)
-        out = self.relu(self.bn1(self.conv1(x)))
-        out = self.bn2(self.conv2(out))
+        h1 = F.pad(x, (0, 0, 2, 0)) if self.causal else x
+        out = self.relu(self.bn1(self.conv1(h1)))
+        h2 = F.pad(out, (0, 0, 2, 0)) if self.causal else out
+        out = self.bn2(self.conv2(h2))
         out = self.relu(out + residual)
         out = self.drop(self.pool(out))
         return out
@@ -64,16 +70,24 @@ class _ResConvBlock2D(nn.Module):
 class _ConformerConvModule(nn.Module):
     """Conformer local convolution module: Pointwise -> GLU -> Depthwise Conv1d -> BN -> SiLU -> Pointwise."""
 
-    def __init__(self, d_model: int, kernel_size: int = 7, dropout: float = 0.15) -> None:
+    def __init__(
+        self,
+        d_model: int,
+        kernel_size: int = 7,
+        dropout: float = 0.15,
+        causal: bool = False,
+    ) -> None:
         super().__init__()
+        self.causal = bool(causal)
+        self.kernel_size = int(kernel_size)
         self.norm = nn.LayerNorm(d_model)
         self.pw1 = nn.Conv1d(d_model, d_model * 2, kernel_size=1)
         self.glu = nn.GLU(dim=1)
         self.dw = nn.Conv1d(
             d_model,
             d_model,
-            kernel_size=int(kernel_size),
-            padding=int(kernel_size) // 2,
+            kernel_size=self.kernel_size,
+            padding=0 if self.causal else self.kernel_size // 2,
             groups=d_model,
             bias=False,
         )
@@ -86,6 +100,8 @@ class _ConformerConvModule(nn.Module):
         # x: [B, T, D]
         h = self.norm(x).transpose(1, 2)  # [B, D, T]
         h = self.glu(self.pw1(h))
+        if self.causal and self.kernel_size > 1:
+            h = F.pad(h, (self.kernel_size - 1, 0))
         h = self.act(self.bn(self.dw(h)))
         h = self.drop(self.pw2(h)).transpose(1, 2)  # [B, T, D]
         return h
@@ -101,8 +117,10 @@ class _ConformerBlock(nn.Module):
         ffn_mult: int = 2,
         conv_kernel: int = 7,
         dropout: float = 0.15,
+        causal: bool = False,
     ) -> None:
         super().__init__()
+        self.causal = bool(causal)
         ffn_dim = int(d_model) * int(ffn_mult)
 
         self.ffn1 = nn.Sequential(
@@ -121,7 +139,12 @@ class _ConformerBlock(nn.Module):
             batch_first=True,
         )
         self.attn_drop = nn.Dropout(p=dropout)
-        self.conv_mod = _ConformerConvModule(d_model=d_model, kernel_size=conv_kernel, dropout=dropout)
+        self.conv_mod = _ConformerConvModule(
+            d_model=d_model,
+            kernel_size=conv_kernel,
+            dropout=dropout,
+            causal=self.causal,
+        )
         self.ffn2 = nn.Sequential(
             nn.LayerNorm(d_model),
             nn.Linear(d_model, ffn_dim),
@@ -135,7 +158,14 @@ class _ConformerBlock(nn.Module):
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         x = x + 0.5 * self.ffn1(x)
         h = self.attn_norm(x)
-        attn_out, _ = self.attn(h, h, h, need_weights=False)
+        attn_mask = None
+        if self.causal:
+            t_len = h.shape[1]
+            attn_mask = torch.triu(
+                torch.ones((t_len, t_len), device=h.device, dtype=torch.bool),
+                diagonal=1,
+            )
+        attn_out, _ = self.attn(h, h, h, attn_mask=attn_mask, need_weights=False)
         x = x + self.attn_drop(attn_out)
         x = x + self.conv_mod(x)
         x = x + 0.5 * self.ffn2(x)
@@ -166,22 +196,24 @@ class ResNetConformerAudioEncoder(nn.Module):
         dropout: float = 0.2,
         max_len: int = 64,
         detach_quality_features: bool = False,
+        causal: bool = False,
     ) -> None:
         super().__init__()
         self.in_channels = int(in_channels)
         self.feature_dim = int(feature_dim)
         self.d_model = int(d_model)
         self.detach_quality_features = bool(detach_quality_features)
+        self.causal = bool(causal)
         self._backbone_frozen = False
 
         # Pooling schedule:
         #   Time: 100 -> 100 -> 20 -> 20 -> 20  (exact 5x reduction to 10 Hz)
         #   Freq:  64 ->  16 ->  8 ->  2 ->  1  (exact 64x reduction to 1)
         self.conv_blocks = nn.Sequential(
-            _ResConvBlock2D(self.in_channels, 64, pool_size=(1, 4), dropout=dropout * 0.5),
-            _ResConvBlock2D(64, 128, pool_size=(5, 2), dropout=dropout * 0.5),
-            _ResConvBlock2D(128, 192, pool_size=(1, 4), dropout=dropout * 0.5),
-            _ResConvBlock2D(192, self.d_model, pool_size=(1, 2), dropout=0.0),
+            _ResConvBlock2D(self.in_channels, 64, pool_size=(1, 4), dropout=dropout * 0.5, causal=self.causal),
+            _ResConvBlock2D(64, 128, pool_size=(5, 2), dropout=dropout * 0.5, causal=self.causal),
+            _ResConvBlock2D(128, 192, pool_size=(1, 4), dropout=dropout * 0.5, causal=self.causal),
+            _ResConvBlock2D(192, self.d_model, pool_size=(1, 2), dropout=0.0, causal=self.causal),
         )
 
         self.register_buffer("pos_enc", _sinusoidal_pos_encoding(max_len, self.d_model))
@@ -194,6 +226,7 @@ class ResNetConformerAudioEncoder(nn.Module):
                     ffn_mult=ffn_mult,
                     conv_kernel=conv_kernel,
                     dropout=dropout,
+                    causal=self.causal,
                 )
                 for _ in range(int(num_layers))
             ]
@@ -236,6 +269,7 @@ class ResNetConformerAudioEncoder(nn.Module):
             conv_kernel=int(a_cfg.get("conv_kernel", 7)),
             dropout=float(a_cfg.get("dropout", 0.2)),
             detach_quality_features=bool(a_cfg.get("detach_quality_features", False)),
+            causal=bool(a_cfg.get("causal", False)),
         )
 
     def enable_channels_last(self) -> None:

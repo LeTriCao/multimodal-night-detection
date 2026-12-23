@@ -76,11 +76,13 @@ class AudioEncoder(nn.Module):
         feature_dim: int = 256,
         gru_hidden: int = 128,
         gru_layers: int = 2,
+        bidirectional: bool = True,
         dropout: float = 0.2,
     ) -> None:
         super().__init__()
         self.in_channels = int(in_channels)
         self.feature_dim = int(feature_dim)
+        self.bidirectional = bool(bidirectional)
         self._backbone_frozen = False
 
         # Pooling schedule:
@@ -98,11 +100,11 @@ class AudioEncoder(nn.Module):
             hidden_size=int(gru_hidden),
             num_layers=int(gru_layers),
             batch_first=True,
-            bidirectional=True,
+            bidirectional=self.bidirectional,
             dropout=dropout if int(gru_layers) > 1 else 0.0,
         )
 
-        gru_out_dim = int(gru_hidden) * 2
+        gru_out_dim = int(gru_hidden) * (2 if self.bidirectional else 1)
         self.out_proj = (
             nn.Identity()
             if gru_out_dim == self.feature_dim
@@ -132,6 +134,7 @@ class AudioEncoder(nn.Module):
             feature_dim=int(a_cfg.get("feature_dim", 256)),
             gru_hidden=int(a_cfg.get("gru_hidden", 128)),
             gru_layers=int(a_cfg.get("gru_layers", 2)),
+            bidirectional=bool(a_cfg.get("bidirectional", True)),
             dropout=float(a_cfg.get("dropout", 0.2)),
         )
 

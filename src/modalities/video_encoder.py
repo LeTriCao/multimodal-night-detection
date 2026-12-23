@@ -75,6 +75,7 @@ class VideoEncoder(nn.Module):
         feature_dim: int = 256,
         gru_hidden: int = 128,
         gru_layers: int = 2,
+        bidirectional: bool = True,
         dropout: float = 0.2,
         spatial_grid: int = 7,
         spatial_channels: int = 32,
@@ -84,6 +85,7 @@ class VideoEncoder(nn.Module):
     ) -> None:
         super().__init__()
         self.feature_dim = int(feature_dim)
+        self.bidirectional = bool(bidirectional)
         self.spatial_grid = int(spatial_grid)
         self.spatial_channels = int(spatial_channels)
         self.in_channels = int(in_channels)
@@ -168,11 +170,11 @@ class VideoEncoder(nn.Module):
             hidden_size=int(gru_hidden),
             num_layers=int(gru_layers),
             batch_first=True,
-            bidirectional=True,
+            bidirectional=self.bidirectional,
             dropout=dropout if int(gru_layers) > 1 else 0.0,
         )
 
-        gru_out_dim = int(gru_hidden) * 2
+        gru_out_dim = int(gru_hidden) * (2 if self.bidirectional else 1)
         self.out_proj = (
             nn.Identity()
             if gru_out_dim == self.feature_dim
@@ -204,6 +206,7 @@ class VideoEncoder(nn.Module):
             feature_dim=int(v_cfg.get("feature_dim", 256)),
             gru_hidden=int(v_cfg.get("gru_hidden", 128)),
             gru_layers=int(v_cfg.get("gru_layers", 2)),
+            bidirectional=bool(v_cfg.get("bidirectional", True)),
             dropout=float(v_cfg.get("dropout", 0.2)),
             in_channels=int(v_cfg.get("in_channels", 3)),
             return_spatial_tokens=bool(v_cfg.get("return_spatial_tokens", False)),
