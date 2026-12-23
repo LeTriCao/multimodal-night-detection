@@ -302,40 +302,44 @@ class _BaseCausalTamperingDetector(nn.Module):
 
 
 class DualCueTamperingDetector(_BaseCausalTamperingDetector):
-    """Proposed Dual-Cue Cross-Modal Tampering Detector (~96K params << 0.3M budget).
+    """Proposed Room-Invariant Dual-Cue Cross-Modal Tampering Detector (~145K params << 0.3M budget).
 
     Fuses all 3 cue groups (Intra-Modal Quality + Temporal Consistency + Cross-Modal Physical
-    Consistency) with compact `[f_v, f_a, |f_v - f_a|, f_v * f_a]` feature interaction through
-    a strictly causal `CausalConv1d -> UniGRU` temporal head and clean-calibrated OOD residual.
+    Consistency), strictly causal audio-weighted cumulative cross-modal evidence, and
+    room-invariant L2-normalized discrepancy interaction `[|f_v_hat - f_a_hat|, f_v_hat * f_a_hat]`
+    through a strictly causal `CausalConv1d -> 2-layer UniGRU` temporal head plus clean-calibrated
+    physical/freeze OOD safety residual.
     """
 
     def __init__(
         self,
         feature_dim: int = 256,
-        inter_dim: int = 48,
-        hidden_dim: int = 64,
+        inter_dim: int = 16,
+        hidden_dim: int = 96,
+        gru_layers: int = 2,
         conv_kernel: int = 3,
-        dropout: float = 0.2,
+        dropout: float = 0.30,
         ood_gain: float = 0.85,
-        ood_deadzone: float = 1.0,
+        ood_deadzone: float = 1.5,
         use_ood_residual: bool = True,
     ) -> None:
         super().__init__(ood_gain=ood_gain, ood_deadzone=ood_deadzone)
         self.feature_dim = int(feature_dim)
         self.inter_dim = int(inter_dim)
         self.hidden_dim = int(hidden_dim)
+        self.gru_layers = int(gru_layers)
         self.use_ood_residual = bool(use_ood_residual)
 
-        # Compact cross-modal feature interaction projector: 4*256=1024 -> 48 (~49.3K params)
+        # Compact room-invariant cross-modal discrepancy projector: 2*256=512 -> 16 (~8.2K params)
         self.inter_proj = nn.Sequential(
-            nn.Linear(self.feature_dim * 4, self.inter_dim),
+            nn.Linear(self.feature_dim * 2, self.inter_dim),
             nn.LayerNorm(self.inter_dim),
             nn.GELU(),
-            nn.Dropout(p=dropout),
+            nn.Dropout(p=min(0.45, dropout + 0.05)),
         )
 
-        # 21 explicit cues + 5 clean-reference OOD channels + 48 interaction = 74 dims
-        total_in = NUM_EXPLICIT_CUES + 5 + self.inter_dim
+        # 21 explicit cues + 5 causal running cross-modal means + 5 OOD channels + 16 interaction = 47 dims
+        total_in = NUM_EXPLICIT_CUES + 5 + 5 + self.inter_dim
         self.in_norm = nn.LayerNorm(total_in)
         self.causal_conv = _CausalConv1d(total_in, self.hidden_dim, kernel_size=conv_kernel)
         self.conv_act = nn.GELU()
@@ -344,9 +348,10 @@ class DualCueTamperingDetector(_BaseCausalTamperingDetector):
         self.causal_gru = nn.GRU(
             input_size=self.hidden_dim,
             hidden_size=self.hidden_dim,
-            num_layers=1,
+            num_layers=self.gru_layers,
             batch_first=True,
             bidirectional=False,
+            dropout=dropout if self.gru_layers > 1 else 0.0,
         )
 
         self.binary_head = nn.Sequential(
@@ -380,6 +385,11 @@ class DualCueTamperingDetector(_BaseCausalTamperingDetector):
         else:
             c_norm = c.clamp(-10.0, 10.0)
 
+        # Strictly causal audio-activity-weighted cumulative cross-modal evidence (indices 11,12,16,18,20)
+        w_act = torch.sigmoid((c[..., 14:15] - 0.45) / 0.10) + 0.05  # [B, T, 1]
+        xm_c = c_norm[..., [11, 12, 16, 18, 20]]  # [B, T, 5]
+        xm_running = torch.cumsum(xm_c * w_act, dim=1) / torch.cumsum(w_act, dim=1).clamp(min=1e-4)
+
         ood_dict = self._compute_ood_channels(c)
         ood_stack = torch.stack(
             [
@@ -387,15 +397,18 @@ class DualCueTamperingDetector(_BaseCausalTamperingDetector):
                 ood_dict["z_glare"],
                 ood_dict["z_dark"],
                 ood_dict["z_freeze"],
-                ood_dict["z_xmodal"],
+                F.relu(ood_dict["z_xmodal"] - 1.5),
             ],
             dim=-1,
         ).clamp(0.0, 12.0)
 
-        inter = torch.cat([fv, fa, (fv - fa).abs(), fv * fa], dim=-1)  # [B, T, 1024]
-        inter_emb = self.inter_proj(inter)  # [B, T, 48]
+        # L2-normalized cross-modal discrepancy interaction (invariant to unseen room visual/acoustic bias)
+        fv_hat = F.normalize(fv, dim=-1, eps=1e-6)
+        fa_hat = F.normalize(fa, dim=-1, eps=1e-6)
+        inter = torch.cat([(fv_hat - fa_hat).abs(), fv_hat * fa_hat], dim=-1)  # [B, T, 512]
+        inter_emb = self.inter_proj(inter)  # [B, T, 16]
 
-        x = self.in_norm(torch.cat([c_norm, ood_stack, inter_emb], dim=-1))
+        x = self.in_norm(torch.cat([c_norm, xm_running, ood_stack, inter_emb], dim=-1))
         h = self.conv_drop(self.conv_act(self.causal_conv(x.transpose(1, 2))).transpose(1, 2))
         h, _ = self.causal_gru(h)
 
@@ -403,8 +416,9 @@ class DualCueTamperingDetector(_BaseCausalTamperingDetector):
         cat_logits = self.category_head(h)  # [B, T, 3]
 
         if self.use_ood_residual and bool(self.clean_calibrated.item()):
-            ood_max = ood_stack.amax(dim=-1)  # [B, T]
-            ood_smooth = self._causal_smooth_ood(ood_max)
+            # Direct zero-shot OOD boost strictly from high-precision physical/freeze invariants
+            ood_phys_frz = ood_stack[..., :4].amax(dim=-1)  # [B, T]
+            ood_smooth = self._causal_smooth_ood(ood_phys_frz)
             ood_boost = self.ood_gain * F.relu(ood_smooth - self.ood_deadzone).unsqueeze(-1)
             attack_logits = sup_logits + ood_boost
         else:
@@ -553,12 +567,13 @@ def build_attack_detector(detector_type: str, cfg: Optional[Dict[str, Any]] = No
     if name == "dual_cue":
         return DualCueTamperingDetector(
             feature_dim=int(d_cfg.get("feature_dim", 256)),
-            inter_dim=int(d_cfg.get("inter_dim", 48)),
-            hidden_dim=int(d_cfg.get("hidden_dim", 64)),
+            inter_dim=int(d_cfg.get("inter_dim", 16)),
+            hidden_dim=int(d_cfg.get("hidden_dim", 96)),
+            gru_layers=int(d_cfg.get("gru_layers", 2)),
             conv_kernel=int(d_cfg.get("conv_kernel", 3)),
-            dropout=float(d_cfg.get("dropout", 0.2)),
+            dropout=float(d_cfg.get("dropout", 0.30)),
             ood_gain=float(d_cfg.get("ood_gain", 0.85)),
-            ood_deadzone=float(d_cfg.get("ood_deadzone", 1.0)),
+            ood_deadzone=float(d_cfg.get("ood_deadzone", 1.5)),
             use_ood_residual=bool(d_cfg.get("use_ood_residual", True)),
         )
     if name == "vision_quality":

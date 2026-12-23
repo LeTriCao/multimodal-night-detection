@@ -21,21 +21,22 @@ security:
 
   detector:
     feature_dim: 256
-    inter_dim: 48
-    hidden_dim: 64
+    inter_dim: 16
+    hidden_dim: 96
+    gru_layers: 2
     baseline_hidden_dim: 48
     conv_kernel: 3
-    dropout: 0.20
+    dropout: 0.30
     ood_gain: 0.85
-    ood_deadzone: 1.0
+    ood_deadzone: 1.5
     use_ood_residual: true
 
   training:
     epochs: 25
-    batch_size: 64
+    batch_size: 128
     extract_batch_size: 16
     learning_rate: 1.0e-3
-    weight_decay: 1.0e-4
+    weight_decay: 1.5e-3
     category_loss_weight: 0.25
     grad_clip_norm: 1.0
     amp: true
@@ -48,6 +49,7 @@ security:
     det_threshold: 0.5
     ang_threshold_deg: 20.0
     ttd_threshold: 0.5
+    failover_soft_threshold: 0.55
     # Base model checkpoints per seed (frozen Problem A foundation + SOTA baselines)
     seed_checkpoints:
       "42":
