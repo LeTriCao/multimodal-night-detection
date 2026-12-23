@@ -1,0 +1,71 @@
+# Phase B1 Security Benchmark & Dual-Cue Cross-Modal Tampering Detector Configuration
+exp_id: B1_Security
+dataset_config: configs/dataset.yaml
+base_model_config: configs/q2_a2_proposed.yaml
+seed: 42
+seeds: [42, 123, 2024]
+
+dataset:
+  clip_hop_sec: 1.0
+  use_av_acs: false
+  use_person_prior: true
+
+security:
+  attacks:
+    seed: 42
+    t_start_min: 3
+    t_start_max: 15
+    redirect_deg_min: 60.0
+    redirect_deg_max: 180.0
+    sustained_prob: 0.50
+
+  detector:
+    feature_dim: 256
+    inter_dim: 48
+    hidden_dim: 64
+    baseline_hidden_dim: 48
+    conv_kernel: 3
+    dropout: 0.20
+    ood_gain: 0.85
+    ood_deadzone: 1.0
+    use_ood_residual: true
+
+  training:
+    epochs: 25
+    batch_size: 64
+    extract_batch_size: 16
+    learning_rate: 1.0e-3
+    weight_decay: 1.0e-4
+    category_loss_weight: 0.25
+    grad_clip_norm: 1.0
+    amp: true
+    cache_dir: data/starss23/_cache/phase_b1_features
+    checkpoint_dir: checkpoints/B1_Security
+    results_dir: results
+
+  evaluation:
+    batch_size: 16
+    det_threshold: 0.5
+    ang_threshold_deg: 20.0
+    ttd_threshold: 0.5
+    # Base model checkpoints per seed (frozen Problem A foundation + SOTA baselines)
+    seed_checkpoints:
+      "42":
+        A2_Full: checkpoints/A2_Full/best.pt
+        A2_S1: checkpoints/A2_S1/best.pt
+        A2_S2: checkpoints/A2_S2/best.pt
+        A2_S3: checkpoints/A2_S3/best.pt
+      "123":
+        A2_Full: checkpoints/A2_Full_s123/best.pt
+        A2_S1: checkpoints/A2_S1_s123/best.pt
+        A2_S2: checkpoints/A2_S2_s123/best.pt
+        A2_S3: checkpoints/A2_S3_s123/best.pt
+      "2024":
+        A2_Full: checkpoints/A2_Full_s2024/best.pt
+        A2_S1: checkpoints/A2_S1_s2024/best.pt
+        A2_S2: checkpoints/A2_S2_s2024/best.pt
+        A2_S3: checkpoints/A2_S3_s2024/best.pt
+    baseline_configs:
+      A2_S1: configs/q2_baselines/cross_attn.yaml
+      A2_S2: configs/q2_baselines/film.yaml
+      A2_S3: configs/q2_baselines/evidential.yaml
