@@ -1,0 +1,64 @@
+{
+  "exp_id": "A2_S1_s123",
+  "exp_name": "SOTA Baseline: Cross-Modal Attention Fusion",
+  "model_type": "cross_attn_fusion",
+  "seed": 123,
+  "dummy_mode": false,
+  "scenarios": {
+    "clean": {
+      "f1": 0.6804598774801703,
+      "precision": 0.6981376181957577,
+      "recall": 0.6636552739861223,
+      "le_deg": 17.65876888795759,
+      "tp": 43709.0,
+      "fp": 18899.0,
+      "fn": 22152.0,
+      "matched_active_frames": 56926.0,
+      "total_frames": 115200.0,
+      "mean_w_video": 0.5,
+      "mean_w_audio": 0.5
+    },
+    "low_light": {
+      "f1": 0.6711260805049815,
+      "precision": 0.6948626239635831,
+      "recall": 0.6489576532393981,
+      "le_deg": 18.704297620692188,
+      "tp": 42741.0,
+      "fp": 18769.0,
+      "fn": 23120.0,
+      "matched_active_frames": 56754.0,
+      "total_frames": 115200.0,
+      "mean_w_video": 0.5,
+      "mean_w_audio": 0.5
+    },
+    "blur_occlusion": {
+      "f1": 0.6507219361157627,
+      "precision": 0.678135752267751,
+      "recall": 0.6254384233461381,
+      "le_deg": 19.23573686260674,
+      "tp": 41192.0,
+      "fp": 19551.0,
+      "fn": 24669.0,
+      "matched_active_frames": 55945.0,
+      "total_frames": 115200.0,
+      "mean_w_video": 0.5,
+      "mean_w_audio": 0.5
+    },
+    "extreme": {
+      "f1": 0.5943698263425472,
+      "precision": 0.604152943759606,
+      "recall": 0.5848984983525911,
+      "le_deg": 23.417595281351524,
+      "tp": 38522.0,
+      "fp": 25240.0,
+      "fn": 27339.0,
+      "matched_active_frames": 53949.0,
+      "total_frames": 115200.0,
+      "mean_w_video": 0.5,
+      "mean_w_audio": 0.5
+    }
+  },
+  "occlusion_sweep": {},
+  "fps": 1619.5145142365336,
+  "markdown_row": "| `A2_S1_s123` | SOTA Baseline: Cross-Modal Attention Fusion | 68.0% / 17.7\u00b0 | 67.1% / 18.7\u00b0 | 65.1% / 19.2\u00b0 | 59.4% / 23.4\u00b0 | 1619.5 | `configs/q2_baselines/cross_attn.yaml` |"
+}

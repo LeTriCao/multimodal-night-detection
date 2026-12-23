@@ -149,7 +149,7 @@ def apply_video_acs(
         width = out.shape[-1]
         shift = -int(round(rot_k * width / 4.0))
         out = torch.roll(out, shifts=shift, dims=-1)
-    return out.contiguous()
+    return out
 
 
 def apply_target_acs(

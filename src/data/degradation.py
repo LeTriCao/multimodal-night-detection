@@ -21,6 +21,7 @@ import torch
 import torch.nn.functional as F
 
 from src.data.audio_features import add_awgn_snr
+from src.data.person_prior import compute_frame_diff_motion
 
 VALID_SCENARIOS = ("clean", "low_light", "blur_occlusion", "extreme")
 _MODE_SEED_OFFSET = {
@@ -298,22 +299,37 @@ class DegradationTransform:
             return video, audio, info
 
         rng = self._make_generator(mode=mode, sample_idx=sample_idx)
-        vid_01 = unnormalize_imagenet(video, self.imagenet_mean, self.imagenet_std)
+        has_aux = video.shape[1] > 3
+        rgb_in = video[:, :3] if has_aux else video
+        prior_in = video[:, 3:4].clone() if has_aux else None
+
+        vid_01 = unnormalize_imagenet(rgb_in, self.imagenet_mean, self.imagenet_std)
         aud_out = audio
 
         if mode == "clean" and occlusion_ratio is not None and occlusion_ratio > 0.0:
             vid_01, occ_info = self.apply_person_occlusion(
                 vid_01, pixel_uv, rng, occlusion_ratio=occlusion_ratio
             )
+            if prior_in is not None:
+                prior_in = self._mask_prior_with_occlusion(
+                    prior_in, pixel_uv, float(occ_info["occlusion_ratio"])
+                )
             info.update(occ_info)
         elif mode == "low_light":
             vid_01, ll_info = self.apply_low_light(vid_01, rng)
+            if prior_in is not None:
+                attenuation = (1.0 / max(float(ll_info["gamma"]), 1.0)) ** 1.5
+                prior_in = (prior_in * attenuation).clamp(0.0, 1.0)
             info.update(ll_info)
         elif mode == "blur_occlusion":
             vid_01, blur_info = self.apply_motion_blur(vid_01, rng)
             vid_01, occ_info = self.apply_person_occlusion(
                 vid_01, pixel_uv, rng, occlusion_ratio=occlusion_ratio
             )
+            if prior_in is not None:
+                prior_in = self._mask_prior_with_occlusion(
+                    prior_in * 0.5, pixel_uv, float(occ_info["occlusion_ratio"])
+                )
             info.update(blur_info)
             info.update(occ_info)
         elif mode == "extreme":
@@ -322,6 +338,11 @@ class DegradationTransform:
             vid_01, occ_info = self.apply_person_occlusion(
                 vid_01, pixel_uv, rng, occlusion_ratio=occlusion_ratio
             )
+            if prior_in is not None:
+                attenuation = (1.0 / max(float(ll_info["gamma"]), 1.0)) ** 1.5 * 0.5
+                prior_in = self._mask_prior_with_occlusion(
+                    prior_in * attenuation, pixel_uv, float(occ_info["occlusion_ratio"])
+                )
             if audio is not None and audio.ndim >= 2:
                 if raw_audio:
                     aud_out, aud_info = self.apply_audio_waveform_noise(audio, rng)
@@ -333,7 +354,48 @@ class DegradationTransform:
             info.update(occ_info)
 
         vid_norm = normalize_imagenet(vid_01, self.imagenet_mean, self.imagenet_std)
+        if has_aux and prior_in is not None:
+            motion_out = compute_frame_diff_motion(vid_01)
+            extra = [vid_norm, prior_in.to(dtype=vid_norm.dtype), motion_out.to(dtype=vid_norm.dtype)]
+            if video.shape[1] > 5:
+                extra.append(video[:, 5:])
+            vid_norm = torch.cat(extra, dim=1)
         return vid_norm, aud_out, info
+
+    def _mask_prior_with_occlusion(
+        self,
+        prior: torch.Tensor,
+        pixel_uv: torch.Tensor,
+        ratio: float,
+    ) -> torch.Tensor:
+        """Zero out Person Spatial Prior inside occluded boxes to prevent oracle leakage."""
+        if ratio <= 0.0:
+            return prior
+        out = prior.clone()
+        t_steps, _, height, width = out.shape
+        box_w = max(4, int(round(self.person_box_rel_w * width)))
+        box_h = max(4, int(round(self.person_box_rel_h * height)))
+        occ_h = max(1, int(round(box_h * ratio)))
+
+        for t in range(t_steps):
+            u = float(pixel_uv[t, 0].item())
+            v = float(pixel_uv[t, 1].item())
+            if u < 0.0 or v < 0.0:
+                continue
+            cx = int(round(u * (width - 1)))
+            cy = int(round(v * (height - 1)))
+            y2 = min(height, cy + box_h // 2)
+            y1 = max(0, y2 - occ_h)
+            if y2 <= y1:
+                continue
+            x_start = cx - box_w // 2
+            x_end = x_start + box_w
+            if x_start >= 0 and x_end <= width:
+                out[t, :, y1:y2, x_start:x_end] = 0.0
+            else:
+                xs = torch.arange(x_start, x_end, device=out.device) % width
+                out[t, :, y1:y2, xs] = 0.0
+        return out
 
     def __call__(
         self,

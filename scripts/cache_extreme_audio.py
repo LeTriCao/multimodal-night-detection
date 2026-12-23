@@ -22,6 +22,7 @@ from tqdm import tqdm
 
 from src.data.audio_features import FOAFeatureExtractor, load_foa_wav
 from src.data.sync_loader import SyncDataset, load_config
+from src.utils.power import prevent_system_sleep
 
 
 def build_extreme_audio_cache(
@@ -127,7 +128,8 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
 def main(argv: Optional[Sequence[str]] = None) -> Dict[str, int]:
     args = parse_args(argv)
     cfg = load_config(args.config)
-    counts = build_extreme_audio_cache(cfg, variants=args.variants, overwrite=args.overwrite)
+    with prevent_system_sleep():
+        counts = build_extreme_audio_cache(cfg, variants=args.variants, overwrite=args.overwrite)
     print(f"Extreme audio cache complete: {counts}")
     return counts
 

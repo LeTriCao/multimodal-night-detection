@@ -1,0 +1,64 @@
+{
+  "exp_id": "A2_S3_s123",
+  "exp_name": "SOTA Baseline: Evidential / TMC Fusion",
+  "model_type": "evidential_fusion",
+  "seed": 123,
+  "dummy_mode": false,
+  "scenarios": {
+    "clean": {
+      "f1": 0.6816197093319735,
+      "precision": 0.7171503780829267,
+      "recall": 0.6494435249996204,
+      "le_deg": 17.48667200164748,
+      "tp": 42773.0,
+      "fp": 16870.0,
+      "fn": 23088.0,
+      "matched_active_frames": 55384.0,
+      "total_frames": 115200.0,
+      "mean_w_video": 0.2535040844811334,
+      "mean_w_audio": 0.7464991723166572
+    },
+    "low_light": {
+      "f1": 0.6690548491174797,
+      "precision": 0.6981269081607393,
+      "recall": 0.6423072835213556,
+      "le_deg": 19.010184755431705,
+      "tp": 42303.0,
+      "fp": 18292.0,
+      "fn": 23558.0,
+      "matched_active_frames": 56025.0,
+      "total_frames": 115200.0,
+      "mean_w_video": 0.16138974322213068,
+      "mean_w_audio": 0.8386115190717909
+    },
+    "blur_occlusion": {
+      "f1": 0.6503415119629514,
+      "precision": 0.6898113464550841,
+      "recall": 0.6151440154264284,
+      "le_deg": 19.38126281009603,
+      "tp": 40514.0,
+      "fp": 18218.0,
+      "fn": 25347.0,
+      "matched_active_frames": 54513.0,
+      "total_frames": 115200.0,
+      "mean_w_video": 0.2278570055961609,
+      "mean_w_audio": 0.7721455181969537
+    },
+    "extreme": {
+      "f1": 0.5797702247667187,
+      "precision": 0.5885822460026909,
+      "recall": 0.5712181716038323,
+      "le_deg": 22.8339343332313,
+      "tp": 37621.0,
+      "fp": 26297.0,
+      "fn": 28240.0,
+      "matched_active_frames": 53864.0,
+      "total_frames": 115200.0,
+      "mean_w_video": 0.20722783989376492,
+      "mean_w_audio": 0.7927722856733534
+    }
+  },
+  "occlusion_sweep": {},
+  "fps": 1584.7097787381201,
+  "markdown_row": "| `A2_S3_s123` | SOTA Baseline: Evidential / TMC Fusion | 68.2% / 17.5\u00b0 | 66.9% / 19.0\u00b0 | 65.0% / 19.4\u00b0 | 58.0% / 22.8\u00b0 | 1584.7 | `configs/q2_baselines/evidential.yaml` |"
+}

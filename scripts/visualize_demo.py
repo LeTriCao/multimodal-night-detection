@@ -76,7 +76,7 @@ def visualize_sample(
         active_indices = torch.where(torch.linalg.norm(target, dim=-1) >= 0.5)[0]
         frame_idx = int(active_indices[len(active_indices) // 2].item()) if len(active_indices) > 0 else 10
 
-        img_01 = unnormalize_imagenet(item["video"][frame_idx], mean, std).permute(1, 2, 0).numpy()
+        img_01 = unnormalize_imagenet(item["video"][frame_idx, :3], mean, std).permute(1, 2, 0).numpy()
         h, w, _ = img_01.shape
 
         ax_img = axes[0, col]

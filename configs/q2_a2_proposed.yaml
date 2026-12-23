@@ -1,0 +1,98 @@
+# Phase A2 Proposed Full Model (AV-QAGF):
+# 5-ch Video (RGB + YOLOv8n Prior + Motion) + ResNet-Conformer Audio +
+# Audio-Guided 7x7 Spatial Cross-Attention + Explicit Quality-Biased Gated Fusion + AV-ACS
+exp_id: A2_Full
+exp_name: "**Proposed AV-QAGF (Spatial Cross-Attn + Explicit Quality Gate + Conformer + Prior)**"
+dataset_config: configs/dataset.yaml
+seed: 42
+
+dataset:
+  clip_hop_sec: 1.0
+  use_av_acs: true
+  use_person_prior: true
+
+model:
+  type: av_qagf
+  video:
+    in_channels: 5
+    pretrained: true
+    freeze_backbone: false
+    feature_dim: 256
+    gru_hidden: 128
+    gru_layers: 2
+    dropout: 0.2
+    return_spatial_tokens: true
+  audio:
+    arch: conformer
+    in_channels: 7
+    feature_dim: 256
+    d_model: 192
+    conformer_layers: 3
+    num_heads: 4
+    ffn_mult: 2
+    conv_kernel: 7
+    dropout: 0.2
+  fusion:
+    feature_dim: 256
+    gate_hidden_dim: 128
+    num_heads: 4
+    dropout: 0.2
+    alpha_init: 2.0
+    alpha_min: 0.5
+    alpha_max: 6.0
+    tau_init: 0.7
+    tau_min: 0.2
+    tau_max: 2.0
+    max_mlp_logit: 3.0
+    failover_threshold: 0.10
+    failover_slope: 0.02
+    audio_healthy_threshold: 0.50
+    eps: 1.0e-4
+
+loss:
+  aux_branch_weight: 0.3
+  quality_loss_weight: 0.2
+  modality_dropout:
+    enabled: true
+    p_drop_video: 0.30
+    p_drop_audio: 0.15
+    video_drop_low_quality: 0.05
+    audio_drop_low_quality: 0.05
+    video_hard_zero_prob: 0.35
+    audio_hard_zero_prob: 0.35
+
+training:
+  epochs: 15
+  batch_size: 8
+  num_workers: 1
+  learning_rate: 3.0e-4
+  lr_audio: 1.0e-4
+  lr_video: 2.0e-4
+  lr_fusion: 5.0e-4
+  weight_decay: 1.0e-4
+  grad_clip_norm: 1.0
+  amp: true
+  train_degradation: clean
+  val_degradation: clean
+  warm_start:
+    audio_checkpoint: checkpoints/A2_A/best.pt
+    video_checkpoint: checkpoints/A2_V/best.pt
+    freeze_audio_epochs: 3
+    freeze_video_epochs: 0
+  checkpoint_dir: checkpoints/A2_Full
+  results_dir: results
+
+evaluation:
+  batch_size: 8
+  num_workers: 0
+  det_threshold: 0.5
+  ang_threshold_deg: 20.0
+  run_occlusion_sweep: true
+  scenarios:
+    - clean
+    - low_light
+    - blur_occlusion
+    - extreme
+  occlusion_sweep_ratios: [0.0, 0.2, 0.4, 0.6, 0.8, 1.0]
+  fps_warmup_batches: 3
+  fps_measure_batches: 20

@@ -1,0 +1,143 @@
+{
+  "exp_id": "A2_A_s2024",
+  "exp_name": "Audio-Only (Lightweight ResNet-Conformer + AV-ACS)",
+  "model_type": "audio_only",
+  "seed": 2024,
+  "dummy_mode": false,
+  "scenarios": {
+    "clean": {
+      "f1": 0.6592250908157471,
+      "precision": 0.6758644889626132,
+      "recall": 0.6433853114893487,
+      "le_deg": 18.857892021862327,
+      "tp": 42374.0,
+      "fp": 20322.0,
+      "fn": 23487.0,
+      "matched_active_frames": 57316.0,
+      "total_frames": 115200.0,
+      "mean_w_video": 0.0,
+      "mean_w_audio": 1.0
+    },
+    "low_light": {
+      "f1": 0.6592250908157471,
+      "precision": 0.6758644889626132,
+      "recall": 0.6433853114893487,
+      "le_deg": 18.857892021862327,
+      "tp": 42374.0,
+      "fp": 20322.0,
+      "fn": 23487.0,
+      "matched_active_frames": 57316.0,
+      "total_frames": 115200.0,
+      "mean_w_video": 0.0,
+      "mean_w_audio": 1.0
+    },
+    "blur_occlusion": {
+      "f1": 0.6592250908157471,
+      "precision": 0.6758644889626132,
+      "recall": 0.6433853114893487,
+      "le_deg": 18.857892021862327,
+      "tp": 42374.0,
+      "fp": 20322.0,
+      "fn": 23487.0,
+      "matched_active_frames": 57316.0,
+      "total_frames": 115200.0,
+      "mean_w_video": 0.0,
+      "mean_w_audio": 1.0
+    },
+    "extreme": {
+      "f1": 0.4721994509833415,
+      "precision": 0.46782606103958035,
+      "recall": 0.47665538027056986,
+      "le_deg": 27.31059822187032,
+      "tp": 31393.0,
+      "fp": 35711.0,
+      "fn": 34468.0,
+      "matched_active_frames": 53290.0,
+      "total_frames": 115200.0,
+      "mean_w_video": 0.0,
+      "mean_w_audio": 1.0
+    }
+  },
+  "occlusion_sweep": {
+    "0.0": {
+      "f1": 0.6592250908157471,
+      "precision": 0.6758644889626132,
+      "recall": 0.6433853114893487,
+      "le_deg": 18.857892021862327,
+      "tp": 42374.0,
+      "fp": 20322.0,
+      "fn": 23487.0,
+      "matched_active_frames": 57316.0,
+      "total_frames": 115200.0,
+      "mean_w_video": 0.0,
+      "mean_w_audio": 1.0
+    },
+    "0.2": {
+      "f1": 0.6592250908157471,
+      "precision": 0.6758644889626132,
+      "recall": 0.6433853114893487,
+      "le_deg": 18.857892021862327,
+      "tp": 42374.0,
+      "fp": 20322.0,
+      "fn": 23487.0,
+      "matched_active_frames": 57316.0,
+      "total_frames": 115200.0,
+      "mean_w_video": 0.0,
+      "mean_w_audio": 1.0
+    },
+    "0.4": {
+      "f1": 0.6592250908157471,
+      "precision": 0.6758644889626132,
+      "recall": 0.6433853114893487,
+      "le_deg": 18.857892021862327,
+      "tp": 42374.0,
+      "fp": 20322.0,
+      "fn": 23487.0,
+      "matched_active_frames": 57316.0,
+      "total_frames": 115200.0,
+      "mean_w_video": 0.0,
+      "mean_w_audio": 1.0
+    },
+    "0.6": {
+      "f1": 0.6592250908157471,
+      "precision": 0.6758644889626132,
+      "recall": 0.6433853114893487,
+      "le_deg": 18.857892021862327,
+      "tp": 42374.0,
+      "fp": 20322.0,
+      "fn": 23487.0,
+      "matched_active_frames": 57316.0,
+      "total_frames": 115200.0,
+      "mean_w_video": 0.0,
+      "mean_w_audio": 1.0
+    },
+    "0.8": {
+      "f1": 0.6592250908157471,
+      "precision": 0.6758644889626132,
+      "recall": 0.6433853114893487,
+      "le_deg": 18.857892021862327,
+      "tp": 42374.0,
+      "fp": 20322.0,
+      "fn": 23487.0,
+      "matched_active_frames": 57316.0,
+      "total_frames": 115200.0,
+      "mean_w_video": 0.0,
+      "mean_w_audio": 1.0
+    },
+    "1.0": {
+      "f1": 0.6592250908157471,
+      "precision": 0.6758644889626132,
+      "recall": 0.6433853114893487,
+      "le_deg": 18.857892021862327,
+      "tp": 42374.0,
+      "fp": 20322.0,
+      "fn": 23487.0,
+      "matched_active_frames": 57316.0,
+      "total_frames": 115200.0,
+      "mean_w_video": 0.0,
+      "mean_w_audio": 1.0
+    }
+  },
+  "fps": 23875.038050885734,
+  "markdown_row": "| `A2_A_s2024` | Audio-Only (Lightweight ResNet-Conformer + AV-ACS) | 65.9% / 18.9\u00b0 | 65.9% / 18.9\u00b0 | 65.9% / 18.9\u00b0 | 47.2% / 27.3\u00b0 | 23875.0 | `configs/q2_a2_audio.yaml` |"
+}

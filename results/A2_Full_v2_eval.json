@@ -1,0 +1,143 @@
+{
+  "exp_id": "A2_Full_v2",
+  "exp_name": "**Proposed AV-QAGF v2 (Spatial Cross-Attn + Explicit Quality Gate + Synergy Residual)**",
+  "model_type": "av_qagf",
+  "seed": 42,
+  "dummy_mode": false,
+  "scenarios": {
+    "clean": {
+      "f1": 0.6717409594502152,
+      "precision": 0.6966370930915259,
+      "recall": 0.6485628824342176,
+      "le_deg": 18.022210878115576,
+      "tp": 42715.0,
+      "fp": 18601.0,
+      "fn": 23146.0,
+      "matched_active_frames": 56659.0,
+      "total_frames": 115200.0,
+      "mean_w_video": 0.47769737036691773,
+      "mean_w_audio": 0.522302629450957
+    },
+    "low_light": {
+      "f1": 0.6597395357480217,
+      "precision": 0.6731234101717409,
+      "recall": 0.6468775147659465,
+      "le_deg": 19.228819264770152,
+      "tp": 42604.0,
+      "fp": 20689.0,
+      "fn": 23257.0,
+      "matched_active_frames": 57754.0,
+      "total_frames": 115200.0,
+      "mean_w_video": 0.00037357956819404435,
+      "mean_w_audio": 0.9996264220608605
+    },
+    "blur_occlusion": {
+      "f1": 0.6596710241001178,
+      "precision": 0.6731945564038124,
+      "recall": 0.6466801293633562,
+      "le_deg": 19.23048062057087,
+      "tp": 42591.0,
+      "fp": 20676.0,
+      "fn": 23270.0,
+      "matched_active_frames": 57751.0,
+      "total_frames": 115200.0,
+      "mean_w_video": 0.005011511075467247,
+      "mean_w_audio": 0.9949884887536367
+    },
+    "extreme": {
+      "f1": 0.5799837413061152,
+      "precision": 0.5750921765610306,
+      "recall": 0.5849592323226188,
+      "le_deg": 22.878125901191602,
+      "tp": 38526.0,
+      "fp": 28465.0,
+      "fn": 27335.0,
+      "matched_active_frames": 55891.0,
+      "total_frames": 115200.0,
+      "mean_w_video": 0.002638777554469319,
+      "mean_w_audio": 0.9973612221082052
+    }
+  },
+  "occlusion_sweep": {
+    "0.0": {
+      "f1": 0.6717409594502152,
+      "precision": 0.6966370930915259,
+      "recall": 0.6485628824342176,
+      "le_deg": 18.022210878115576,
+      "tp": 42715.0,
+      "fp": 18601.0,
+      "fn": 23146.0,
+      "matched_active_frames": 56659.0,
+      "total_frames": 115200.0,
+      "mean_w_video": 0.47769737036691773,
+      "mean_w_audio": 0.522302629450957
+    },
+    "0.2": {
+      "f1": 0.6598337478017678,
+      "precision": 0.6736159443214172,
+      "recall": 0.6466042119008214,
+      "le_deg": 19.203353904005574,
+      "tp": 42586.0,
+      "fp": 20634.0,
+      "fn": 23275.0,
+      "matched_active_frames": 57729.0,
+      "total_frames": 115200.0,
+      "mean_w_video": 0.014990698729961878,
+      "mean_w_audio": 0.985009302828047
+    },
+    "0.4": {
+      "f1": 0.6596476549063357,
+      "precision": 0.6734422702754006,
+      "recall": 0.6464068264982311,
+      "le_deg": 19.21324849173334,
+      "tp": 42573.0,
+      "fp": 20644.0,
+      "fn": 23288.0,
+      "matched_active_frames": 57720.0,
+      "total_frames": 115200.0,
+      "mean_w_video": 0.013424252755438728,
+      "mean_w_audio": 0.9865757440858417
+    },
+    "0.6": {
+      "f1": 0.6596122115406962,
+      "precision": 0.6733354420370078,
+      "recall": 0.646437193483245,
+      "le_deg": 19.230651008705337,
+      "tp": 42575.0,
+      "fp": 20655.0,
+      "fn": 23286.0,
+      "matched_active_frames": 57732.0,
+      "total_frames": 115200.0,
+      "mean_w_video": 0.012246997706234752,
+      "mean_w_audio": 0.9877530031071768
+    },
+    "0.8": {
+      "f1": 0.6596328143155938,
+      "precision": 0.6733619067200177,
+      "recall": 0.646452376975752,
+      "le_deg": 19.23063104513219,
+      "tp": 42576.0,
+      "fp": 20653.0,
+      "fn": 23285.0,
+      "matched_active_frames": 57730.0,
+      "total_frames": 115200.0,
+      "mean_w_video": 0.012025523213879853,
+      "mean_w_audio": 0.987974480258094
+    },
+    "1.0": {
+      "f1": 0.6593587071883981,
+      "precision": 0.6731201164151719,
+      "recall": 0.646148707125613,
+      "le_deg": 19.236857705157327,
+      "tp": 42556.0,
+      "fp": 20666.0,
+      "fn": 23305.0,
+      "matched_active_frames": 57723.0,
+      "total_frames": 115200.0,
+      "mean_w_video": 0.013163404321902716,
+      "mean_w_audio": 0.9868365954028235
+    }
+  },
+  "fps": 2026.1242124309736,
+  "markdown_row": "| `A2_Full_v2` | **Proposed AV-QAGF v2 (Spatial Cross-Attn + Explicit Quality Gate + Synergy Residual)** | 67.2% / 18.0\u00b0 | 66.0% / 19.2\u00b0 | 66.0% / 19.2\u00b0 | 58.0% / 22.9\u00b0 | 2026.1 | `configs/q2_a2_proposed_v2.yaml` |"
+}

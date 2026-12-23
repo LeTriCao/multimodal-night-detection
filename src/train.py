@@ -28,6 +28,7 @@ from src.data.sync_loader import build_dataloaders, load_config
 from src.evaluate import evaluate_all_scenarios, evaluate_loader
 from src.fusion import VALID_MODEL_TYPES, MultimodalSystem, build_model
 from src.losses import ModalityDropout, MultimodalACCDOALoss
+from src.utils.power import prevent_system_sleep
 
 
 def set_seed(seed: int = 42) -> None:
@@ -130,6 +131,8 @@ def _apply_branch_freeze(
                 model.audio_encoder.conv_blocks.eval()
             if hasattr(model.audio_encoder, "gru"):
                 model.audio_encoder.gru.eval()
+            if hasattr(model.audio_encoder, "conformer"):
+                model.audio_encoder.conformer.eval()
             if hasattr(model.audio_encoder, "pred_head"):
                 model.audio_encoder.pred_head.eval()
             if keep_quality_head_trainable and hasattr(model.audio_encoder, "quality_head"):
@@ -148,6 +151,8 @@ def _apply_branch_freeze(
                 model.video_encoder.backbone.eval()
             if hasattr(model.video_encoder, "spatial_reducer"):
                 model.video_encoder.spatial_reducer.eval()
+            if getattr(model.video_encoder, "spatial_token_proj", None) is not None:
+                model.video_encoder.spatial_token_proj.eval()
             if hasattr(model.video_encoder, "gru"):
                 model.video_encoder.gru.eval()
             if hasattr(model.video_encoder, "pred_head"):
@@ -529,15 +534,16 @@ def main(argv: Optional[Sequence[str]] = None) -> Dict[str, Any]:
         cfg.setdefault("training", {})["amp"] = False
 
     device_str = args.device or ("cuda" if torch.cuda.is_available() else "cpu")
-    return run_training(
-        cfg=cfg,
-        dummy_mode=args.dummy,
-        device=torch.device(device_str),
-        eval_after_train=args.eval_after_train,
-        config_label=args.config,
-        show_progress=True,
-        resume=args.resume,
-    )
+    with prevent_system_sleep(enabled=not args.dummy):
+        return run_training(
+            cfg=cfg,
+            dummy_mode=args.dummy,
+            device=torch.device(device_str),
+            eval_after_train=args.eval_after_train,
+            config_label=args.config,
+            show_progress=True,
+            resume=args.resume,
+        )
 
 
 if __name__ == "__main__":
