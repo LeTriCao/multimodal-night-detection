@@ -1,0 +1,139 @@
+{
+  "hardware": {
+    "device": "cuda",
+    "gpu_name": "NVIDIA GeForce RTX 4050 Laptop GPU",
+    "amp_fp16": true,
+    "tf32_disabled": true
+  },
+  "dummy_mode": false,
+  "non_causal_av_qagf": {
+    "params": 16165615,
+    "batch_1": {
+      "clip_latency_mean_ms": 15.85128499982602,
+      "clip_latency_std_ms": 1.9930513829687222,
+      "clip_latency_p50_ms": 15.587300000333926,
+      "clip_latency_p95_ms": 19.743434998326848,
+      "clip_latency_p99_ms": 20.790706000170758,
+      "ms_per_frame": 0.792564249991301,
+      "fps": 1261.727361549522,
+      "real_time_factor": 0.00792564249991301,
+      "peak_vram_mb": 159.82470703125
+    },
+    "batch_8": {
+      "clip_latency_mean_ms": 79.67284833351489,
+      "clip_latency_std_ms": 1.314768165459209,
+      "clip_latency_p50_ms": 79.09815000039089,
+      "clip_latency_p95_ms": 82.4884499993459,
+      "clip_latency_p99_ms": 84.09960300059538,
+      "ms_per_frame": 0.4979553020844681,
+      "fps": 2008.2123753155063,
+      "real_time_factor": 0.00497955302084468,
+      "peak_vram_mb": 779.3662109375
+    },
+    "algorithmic_lookahead_ms": 2000.0,
+    "causal": false,
+    "scenarios": {
+      "clean": {
+        "f1": 0.6767620175761553,
+        "le_deg": 17.467022499292785,
+        "mean_w_video": 0.49744955003261565
+      },
+      "low_light": {
+        "f1": 0.671621846015166,
+        "le_deg": 18.566204895885484,
+        "mean_w_video": 0.0027342916862754564
+      },
+      "blur_occlusion": {
+        "f1": 0.6671364215760013,
+        "le_deg": 18.601052115654053,
+        "mean_w_video": 0.013285970312750174
+      },
+      "extreme": {
+        "f1": 0.5769663222144884,
+        "le_deg": 22.47415491712182,
+        "mean_w_video": 0.010695283337699948
+      }
+    }
+  },
+  "causal_av_qagf": {
+    "params": 16362223,
+    "batch_1": {
+      "clip_latency_mean_ms": 17.691656666708393,
+      "clip_latency_std_ms": 2.286677395721592,
+      "clip_latency_p50_ms": 17.05279999987397,
+      "clip_latency_p95_ms": 22.011270000166405,
+      "clip_latency_p99_ms": 23.251000999498494,
+      "ms_per_frame": 0.8845828333354196,
+      "fps": 1130.476380860102,
+      "real_time_factor": 0.008845828333354197,
+      "peak_vram_mb": 163.01220703125
+    },
+    "batch_8": {
+      "clip_latency_mean_ms": 80.14839000018885,
+      "clip_latency_std_ms": 0.8167729898055258,
+      "clip_latency_p50_ms": 79.84085000043706,
+      "clip_latency_p95_ms": 82.01710499961337,
+      "clip_latency_p99_ms": 82.97611400021196,
+      "ms_per_frame": 0.5009274375011803,
+      "fps": 1996.2971183778363,
+      "real_time_factor": 0.005009274375011803,
+      "peak_vram_mb": 782.5537109375
+    },
+    "algorithmic_lookahead_ms": 0.0,
+    "frame_hop_ms": 100.0,
+    "causal": true,
+    "scenarios": {
+      "clean": {
+        "f1": 0.620988671152621,
+        "le_deg": 19.05462875480392,
+        "mean_w_video": 0.5978884439335929
+      },
+      "low_light": {
+        "f1": 0.6126619981621724,
+        "le_deg": 20.64049021428197,
+        "mean_w_video": 0.0771502239877979
+      },
+      "blur_occlusion": {
+        "f1": 0.6075342790719742,
+        "le_deg": 20.80038508978883,
+        "mean_w_video": 0.12897642931590478
+      },
+      "extreme": {
+        "f1": 0.49905416482754267,
+        "le_deg": 26.09238266012511,
+        "mean_w_video": 0.3570755668563975
+      }
+    }
+  },
+  "causal_av_qagf_plus_dual_cue": {
+    "params": 16502273,
+    "batch_1": {
+      "clip_latency_mean_ms": 24.608819999896998,
+      "clip_latency_std_ms": 2.390139737194331,
+      "clip_latency_p50_ms": 24.344949999431265,
+      "clip_latency_p95_ms": 29.152549999434992,
+      "clip_latency_p99_ms": 30.991141999493266,
+      "ms_per_frame": 1.2304409999948498,
+      "fps": 812.7167413993727,
+      "real_time_factor": 0.0123044099999485,
+      "peak_vram_mb": 164.68359375
+    },
+    "batch_8": {
+      "clip_latency_mean_ms": 103.57759166669591,
+      "clip_latency_std_ms": 1.555767453155142,
+      "clip_latency_p50_ms": 103.0688500004544,
+      "clip_latency_p95_ms": 106.19310500087522,
+      "clip_latency_p99_ms": 108.6907619991689,
+      "ms_per_frame": 0.6473599479168495,
+      "fps": 1544.7356655565686,
+      "real_time_factor": 0.006473599479168494,
+      "peak_vram_mb": 783.64306640625
+    },
+    "algorithmic_lookahead_ms": 0.0,
+    "frame_hop_ms": 100.0,
+    "causal": true,
+    "detector_params": 140050,
+    "detector_param_overhead_pct": 0.8559350401226044,
+    "detector_b1_latency_overhead_ms": 6.917163333188604
+  }
+}

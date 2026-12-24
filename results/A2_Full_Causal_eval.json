@@ -1,0 +1,143 @@
+{
+  "exp_id": "A2_Full_Causal",
+  "exp_name": "Causal Streaming AV-QAGF (UniGRU + Causal Conformer)",
+  "model_type": "av_qagf",
+  "seed": 42,
+  "dummy_mode": false,
+  "scenarios": {
+    "clean": {
+      "f1": 0.620988671152621,
+      "precision": 0.6359310597259576,
+      "recall": 0.6067323605775801,
+      "le_deg": 19.05462875480392,
+      "tp": 39960.0,
+      "fp": 22877.0,
+      "fn": 25901.0,
+      "matched_active_frames": 54624.0,
+      "total_frames": 115200.0,
+      "mean_w_video": 0.5978884439335929,
+      "mean_w_audio": 0.40211155525512166
+    },
+    "low_light": {
+      "f1": 0.6126619981621724,
+      "precision": 0.6404968944099378,
+      "recall": 0.5871456552436192,
+      "le_deg": 20.64049021428197,
+      "tp": 38670.0,
+      "fp": 21705.0,
+      "fn": 27191.0,
+      "matched_active_frames": 54238.0,
+      "total_frames": 115200.0,
+      "mean_w_video": 0.0771502239877979,
+      "mean_w_audio": 0.9228497787316641
+    },
+    "blur_occlusion": {
+      "f1": 0.6075342790719742,
+      "precision": 0.6339004306859622,
+      "recall": 0.5832738646543478,
+      "le_deg": 20.80038508978883,
+      "tp": 38415.0,
+      "fp": 22186.0,
+      "fn": 27446.0,
+      "matched_active_frames": 54113.0,
+      "total_frames": 115200.0,
+      "mean_w_video": 0.12897642931590478,
+      "mean_w_audio": 0.8710235706302855
+    },
+    "extreme": {
+      "f1": 0.49905416482754267,
+      "precision": 0.5188900362229761,
+      "recall": 0.48067900578491063,
+      "le_deg": 26.09238266012511,
+      "tp": 31658.0,
+      "fp": 29353.0,
+      "fn": 34203.0,
+      "matched_active_frames": 48892.0,
+      "total_frames": 115200.0,
+      "mean_w_video": 0.3570755668563975,
+      "mean_w_audio": 0.6429244336816999
+    }
+  },
+  "occlusion_sweep": {
+    "0.0": {
+      "f1": 0.620988671152621,
+      "precision": 0.6359310597259576,
+      "recall": 0.6067323605775801,
+      "le_deg": 19.05462875480392,
+      "tp": 39960.0,
+      "fp": 22877.0,
+      "fn": 25901.0,
+      "matched_active_frames": 54624.0,
+      "total_frames": 115200.0,
+      "mean_w_video": 0.5978884439335929,
+      "mean_w_audio": 0.40211155525512166
+    },
+    "0.2": {
+      "f1": 0.6061765766896186,
+      "precision": 0.626863250774496,
+      "recall": 0.5868116184084663,
+      "le_deg": 20.862397606381517,
+      "tp": 38648.0,
+      "fp": 23005.0,
+      "fn": 27213.0,
+      "matched_active_frames": 54637.0,
+      "total_frames": 115200.0,
+      "mean_w_video": 0.13755006476615866,
+      "mean_w_audio": 0.8624499345488018
+    },
+    "0.4": {
+      "f1": 0.5995972372996019,
+      "precision": 0.6221086825223225,
+      "recall": 0.5786580829322361,
+      "le_deg": 21.240132662260876,
+      "tp": 38111.0,
+      "fp": 23150.0,
+      "fn": 27750.0,
+      "matched_active_frames": 54267.0,
+      "total_frames": 115200.0,
+      "mean_w_video": 0.13622305660612052,
+      "mean_w_audio": 0.8637769448757172
+    },
+    "0.6": {
+      "f1": 0.5947629447988204,
+      "precision": 0.6186398976478693,
+      "recall": 0.5726606033919922,
+      "le_deg": 21.675765109372104,
+      "tp": 37716.0,
+      "fp": 23250.0,
+      "fn": 28145.0,
+      "matched_active_frames": 54006.0,
+      "total_frames": 115200.0,
+      "mean_w_video": 0.14670318031062682,
+      "mean_w_audio": 0.853296820587582
+    },
+    "0.8": {
+      "f1": 0.5958047695305413,
+      "precision": 0.6200617385307543,
+      "recall": 0.5733742275398187,
+      "le_deg": 21.596146404745404,
+      "tp": 37763.0,
+      "fp": 23139.0,
+      "fn": 28098.0,
+      "matched_active_frames": 53942.0,
+      "total_frames": 115200.0,
+      "mean_w_video": 0.14896028354350063,
+      "mean_w_audio": 0.8510397182570564
+    },
+    "1.0": {
+      "f1": 0.5948730916332142,
+      "precision": 0.6202316805905713,
+      "recall": 0.5715066579614643,
+      "le_deg": 21.63126827226076,
+      "tp": 37640.0,
+      "fp": 23047.0,
+      "fn": 28221.0,
+      "matched_active_frames": 53734.0,
+      "total_frames": 115200.0,
+      "mean_w_video": 0.14962763196064366,
+      "mean_w_audio": 0.8503723692231708
+    }
+  },
+  "fps": 1999.908004232265,
+  "markdown_row": "| `A2_Full_Causal` | Causal Streaming AV-QAGF (UniGRU + Causal Conformer) | 62.1% / 19.1\u00b0 | 61.3% / 20.6\u00b0 | 60.8% / 20.8\u00b0 | 49.9% / 26.1\u00b0 | 1999.9 | `configs/q2_b2_causal.yaml` |"
+}

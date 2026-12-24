@@ -175,7 +175,7 @@ def plot_fig1_a2_scenario_3seed(results_dir: Path, out_dir: Path) -> Optional[Pa
     ax2.set_ylim(15, 29)
     ax2.set_title("(b) Angular Localization Error LE° (Audio & Fusion, 3 Seeds)")
     ax2.annotate(
-        "AV-QAGF achieves lowest LE°\non all 4/4 scenarios (p < 0.025)",
+        "AV-QAGF: lowest pooled LE°\n(p < 0.025 vs. A2_A, S1, S2)",
         xy=(0.03, 0.94),
         xycoords="axes fraction",
         va="top",
@@ -368,11 +368,11 @@ def plot_fig4_b1_attack_roc_pr(results_dir: Path, out_dir: Path) -> Optional[Pat
 
     ax1.plot([0, 1], [0, 1], ":", color="#95A5A6", lw=1.1, label="Random Chance (0.500)")
     ax1.axhline(0.95, color="#7F8C8D", ls=":", lw=1.0, alpha=0.7)
-    ax1.text(0.55, 0.958, "TPR = 95%", fontsize=7.8, color="#555555")
+    ax1.text(0.03, 0.962, "TPR = 95%", fontsize=7.8, color="#555555")
     ax1.set_xlabel("False Positive Rate (FPR)")
     ax1.set_ylabel("True Positive Rate (TPR)")
     ax1.set_xlim(-0.01, 1.01)
-    ax1.set_ylim(0.0, 1.02)
+    ax1.set_ylim(0.0, 1.04)
     ax1.set_title("(a) 7-Attack Frame-Level ROC Curves (3 Seeds)")
     ax1.legend(loc="lower right", framealpha=0.93)
 
@@ -427,15 +427,15 @@ def plot_fig4_b1_attack_roc_pr(results_dir: Path, out_dir: Path) -> Optional[Pat
         )
 
     ax2.axhline(0.50, color="#7F8C8D", ls=":", lw=1.1, label="Random Chance (0.50)")
-    ax2.axhline(0.85, color="#27AE60", ls="--", lw=1.0, alpha=0.75)
+    ax2.axhline(0.85, color="#27AE60", ls="--", lw=1.0, alpha=0.75, label="Zero-Shot Target (0.85)")
     ax2.set_xticks(x)
     ax2.set_xticklabels(cats, fontsize=7.8)
     ax2.set_ylabel("Detection AUROC ↑")
-    ax2.set_ylim(0.40, 1.07)
+    ax2.set_ylim(0.42, 1.07)
     ax2.set_title("(b) Tier-Wise, Sustained Cyber & Zero-Shot Unseen AUROC")
-    ax2.legend(loc="lower left", fontsize=7.5, ncol=2, framealpha=0.92)
+    ax2.legend(loc="upper center", bbox_to_anchor=(0.5, -0.17), fontsize=7.6, ncol=3, frameon=False)
 
-    fig.tight_layout()
+    fig.tight_layout(rect=[0, 0.06, 1, 1])
     return _save_fig(fig, out_dir, "fig4_b1_attack_roc_pr")
 
 
@@ -499,9 +499,9 @@ def plot_fig5_b1_self_healing_impact(
     ax_bar.set_xticks(x)
     ax_bar.set_xticklabels(mode_lbls)
     ax_bar.set_ylabel("Localization F1@20° (%) ↑")
-    ax_bar.set_ylim(58, 72)
+    ax_bar.set_ylim(59.0, 72.5)
     ax_bar.set_title("(a) Localization F1@20° Under Cyber Hijacking (3 Seeds)")
-    ax_bar.legend(loc="lower left", ncol=2, fontsize=7.6, framealpha=0.93)
+    ax_bar.legend(loc="upper center", bbox_to_anchor=(0.5, -0.14), ncol=2, fontsize=7.8, frameon=False)
 
     # Right panels: Real-time Cyber Attack (Spatial Redirection at t_start = 0.8s) Failover Trace
     if Path(ckpt_path).exists() and Path(det_ckpt_path).exists():
@@ -539,8 +539,11 @@ def plot_fig5_b1_self_healing_impact(
         wv_base = out["base_weights"][0, :, 0].cpu().numpy()
         wv_safe = out["weights"][0, :, 0].cpu().numpy()
 
+        gt_active = (torch.linalg.norm(tgt, dim=-1) >= 0.5).numpy()
         err_base = angular_error_deg(out["base_pred"][0].cpu(), tgt).numpy()
         err_safe = angular_error_deg(out["pred"][0].cpu(), tgt).numpy()
+        err_base_plot = np.where(gt_active, err_base, np.nan)
+        err_safe_plot = np.where(gt_active, err_safe, np.nan)
 
         ax_top.axvspan(t_start * 0.1, 1.9, color="#FADBD8", alpha=0.38, label="Cyber Attack Active")
         ax_top.axvline(t_start * 0.1, color=PALETTE["proposed"], ls="--", lw=1.3)
@@ -548,21 +551,23 @@ def plot_fig5_b1_self_healing_impact(
         ax_top.plot(t_axis, p_atk, "-o", color=PALETTE["proposed"], lw=2.0, ms=3.8, label="$p_{\\mathrm{attack}}(t)$ (Dual-Cue)")
         ax_top.plot(t_axis, wv_base, ":", color=PALETTE["nofail"], lw=1.6, label="$w_v$ (No Failover)")
         ax_top.plot(t_axis, wv_safe, "-s", color=PALETTE["causal"], lw=2.0, ms=3.5, label="$w_v^{\\mathrm{safe}}$ (Self-Healing)")
-        ax_top.set_ylim(-0.05, 1.08)
+        ax_top.set_ylim(-0.06, 1.12)
         ax_top.set_ylabel("Score / Weight")
         ax_top.set_title("(b) Real-Time Failover Trace (Spatial Redirection @ t = 0.8 s)")
-        ax_top.legend(loc="center left", fontsize=7.0, framealpha=0.9)
+        ax_top.legend(loc="center left", fontsize=6.9, framealpha=0.92)
 
         ax_bot.axvspan(t_start * 0.1, 1.9, color="#FADBD8", alpha=0.38)
         ax_bot.axvline(t_start * 0.1, color=PALETTE["proposed"], ls="--", lw=1.3)
-        ax_bot.axhline(20.0, color="#7F8C8D", ls=":", lw=1.0, label="20° SELD Threshold")
-        ax_bot.plot(t_axis, err_base, "--o", color=PALETTE["nofail"], lw=1.7, ms=3.8, label="Error w/o Failover (°)")
-        ax_bot.plot(t_axis, err_safe, "-s", color=PALETTE["proposed"], lw=2.1, ms=3.8, label="Error + Dual-Cue Failover (°)")
-        ax_bot.set_xlabel("Time (s)")
+        ax_bot.axhline(20.0, color="#7F8C8D", ls=":", lw=1.1, label="20° SELD Threshold")
+        ax_bot.plot(t_axis, err_base_plot, "--o", color=PALETTE["nofail"], lw=1.8, ms=4.2, label="Error w/o Failover (°)")
+        ax_bot.plot(t_axis, err_safe_plot, "-s", color=PALETTE["proposed"], lw=2.2, ms=4.2, label="Error + Dual-Cue Failover (°)")
+        valid_errs = np.concatenate([err_base[gt_active], err_safe[gt_active]]) if gt_active.any() else np.array([25.0])
+        ax_bot.set_xlabel("Time (s)  [active GT frames shown]")
         ax_bot.set_ylabel("Angular Error (°) ↓")
-        ax_bot.set_ylim(0, max(35.0, float(max(err_base.max(), err_safe.max())) + 8.0))
-        ax_bot.legend(loc="upper left", fontsize=7.2, framealpha=0.9)
+        ax_bot.set_ylim(0, max(28.0, float(valid_errs.max()) + 7.0))
+        ax_bot.legend(loc="upper right", fontsize=7.2, framealpha=0.92)
 
+    fig.subplots_adjust(bottom=0.18)
     return _save_fig(fig, out_dir, "fig5_b1_self_healing_impact")
 
 
@@ -593,9 +598,9 @@ def plot_fig6_b2_causal_tradeoff(results_dir: Path, out_dir: Path) -> Optional[P
         ax1.set_xticks(x)
         ax1.set_xticklabels(SCENARIO_LABELS)
         ax1.set_ylabel("Detection F1@20° (%) ↑")
-        ax1.set_ylim(0, 77)
+        ax1.set_ylim(0, 82)
         ax1.set_title("(a) Causal vs. Non-Causal Localization Accuracy (Seed 42)")
-        ax1.legend(loc="lower left", framealpha=0.92)
+        ax1.legend(loc="upper right", framealpha=0.92)
 
     # Right: Latency, Lookahead & VRAM deployment summary
     sys_lbls = ["Non-Causal\nAV-QAGF", "Causal\nAV-QAGF", "Causal AV-QAGF\n+ Dual-Cue"]
