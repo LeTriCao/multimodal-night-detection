@@ -37,7 +37,7 @@ from src.data.sync_loader import SyncDataset, load_config
 from src.fusion import MultimodalSystem, build_model
 from src.metrics import ACCDOAMetrics
 from src.security.attack_detector import (
-    SelfHealingMultimodalSystem,
+    DEFAULT_FAILOVER_SLOPE,
     _BaseCausalTamperingDetector,
     build_attack_detector,
     extract_tampering_cues,
@@ -331,6 +331,40 @@ def load_or_extract_security_cache(
     return data
 
 
+def _augment_clean_out_of_room(
+    c_b: torch.Tensor,
+    fv_b: torch.Tensor,
+    yb: torch.Tensor,
+    prob: float = 0.65,
+) -> Tuple[torch.Tensor, torch.Tensor]:
+    """Regularize Dual-Cue against unseen-room visual DOA variance STRICTLY on clean training frames (`yb == 0`).
+
+    Simulates realistic out-of-room `VideoEncoder` angular jitter (~20-40 deg) and mild room
+    embedding shift on clean `dev-train` clips so normal room mismatch is not misclassified as
+    `replay_timeshift` or `spatial_redirection` (0% `dev-test` or attack-label leakage).
+    """
+    if prob <= 0.0:
+        return c_b, fv_b
+    is_clean = yb.squeeze(-1) < 0.5  # [B, T]
+    if not is_clean.any():
+        return c_b, fv_b
+    c_out = c_b.clone()
+    fv_out = fv_b.clone()
+    bsz, t_steps, _ = c_b.shape
+    apply_mask = (torch.rand((bsz, 1), device=c_b.device) < float(prob)) & is_clean
+    m = apply_mask.to(dtype=c_b.dtype)
+
+    ang_j = torch.rand((bsz, 1), device=c_b.device) * 0.22 + torch.randn((bsz, t_steps), device=c_b.device).abs() * 0.05
+    c_out[..., 11] = (c_out[..., 11] + m * ang_j).clamp(0.0, 1.0)
+    c_out[..., 12] = (c_out[..., 12] + m * (torch.rand((bsz, 1), device=c_b.device) * 0.28)).clamp(0.0, 1.5)
+    c_out[..., 15] = (c_out[..., 15] - m * ang_j * 1.4).clamp(-1.0, 1.0)
+    c_out[..., 16] = (c_out[..., 16] - m * (torch.rand((bsz, 1), device=c_b.device) * 0.35)).clamp(-1.0, 1.0)
+    c_out[..., 18] = (c_out[..., 18] * (1.0 - m * torch.rand((bsz, 1), device=c_b.device) * 0.45)).clamp(0.0, 1.0)
+    c_out[..., 20] = (c_out[..., 20] - m * ang_j * 1.2).clamp(-1.0, 1.0)
+    fv_out = fv_out + m.unsqueeze(-1) * (torch.randn_like(fv_out) * 0.35)
+    return c_out, fv_out
+
+
 def train_tampering_detector(
     detector_type: str,
     train_data: Dict[str, torch.Tensor],
@@ -362,8 +396,11 @@ def train_tampering_detector(
     clean_mask = train_data["clip_attack_id"] == 0
     detector.fit_clean_reference(train_data["cues"][clean_mask].float())
 
-    # Unbiased BCE calibration (pos_weight=1.0 prevents false clean-frame shifts on unseen rooms)
-    bce_loss = nn.BCEWithLogitsLoss()
+    # False-alarm-averse BCE (`pos_weight = 1 / neg_loss_weight` for Dual-Cue when configured)
+    neg_w = float(tr_cfg.get("neg_loss_weight", 1.0)) if detector_type == "dual_cue" else 1.0
+    clean_jitter_p = float(tr_cfg.get("clean_room_jitter_prob", 0.0)) if detector_type == "dual_cue" else 0.0
+    pos_weight = torch.tensor([1.0 / max(neg_w, 1e-3)], device=device, dtype=torch.float32)
+    bce_loss = nn.BCEWithLogitsLoss(pos_weight=pos_weight)
     ce_loss = nn.CrossEntropyLoss()
 
     epochs = int(tr_cfg.get("epochs", 25))
@@ -389,8 +426,13 @@ def train_tampering_detector(
             yb = yb.to(device, dtype=torch.float32).unsqueeze(-1)
             yc = yc.to(device, dtype=torch.long)
 
+            c_in, fv_in = (
+                _augment_clean_out_of_room(c_b, fv_b, yb, prob=clean_jitter_p)
+                if clean_jitter_p > 0.0
+                else (c_b, fv_b)
+            )
             optimizer.zero_grad(set_to_none=True)
-            out = detector(cues=c_b, feat_v=fv_b, feat_a=fa_b)
+            out = detector(cues=c_in, feat_v=fv_in, feat_a=fa_b)
             # Supervise `sup_logits` cleanly so the OOD safety residual stays an untampered zero-shot guard
             l_bin = bce_loss(out["sup_logits"], yb)
             l_cat = ce_loss(out["category_logits"].reshape(-1, 3), yc.reshape(-1))
@@ -476,12 +518,17 @@ def evaluate_detector_on_cache(
     overall_auroc_sup_only = _safe_roc_auc(y_flat, p_sup_flat)
     auprc = float(average_precision_score(y_flat, p_flat)) if len(np.unique(y_flat)) >= 2 else float("nan")
     fpr95 = _compute_fpr_at_tpr(y_flat, p_flat, target_tpr=0.95)
+    fpr95_sup_only = _compute_fpr_at_tpr(y_flat, p_sup_flat, target_tpr=0.95)
     f1_atk = float(f1_score(y_flat, (p_flat >= ttd_threshold).astype(np.int32), zero_division=0))
     cat_acc = float((cat_preds.reshape(-1) == y_cat.reshape(-1)).mean())
 
     clean_clip_mask = clip_aid == 0
     clean_scores = probs[clean_clip_mask].reshape(-1)
+    clean_sup_scores = sup_probs[clean_clip_mask].reshape(-1)
     clean_fpr = float((clean_scores >= ttd_threshold).mean()) if clean_scores.size > 0 else float("nan")
+    clean_fpr_sup_only = (
+        float((clean_sup_scores >= ttd_threshold).mean()) if clean_sup_scores.size > 0 else float("nan")
+    )
     norm_a_all = cues_v[..., 14].float().numpy()  # [N, T] predicted audio activity norm
     clean_active_scores = probs[clean_clip_mask][norm_a_all[clean_clip_mask] >= 0.5]
     clean_clip_means = probs[clean_clip_mask].mean(axis=1)
@@ -494,6 +541,7 @@ def evaluate_detector_on_cache(
         attack_id_list: List[int],
         sustained_filter: Optional[int] = None,
         active_audio_only: bool = False,
+        use_sup_only: bool = False,
     ) -> float:
         if not attack_id_list:
             return float("nan")
@@ -503,12 +551,13 @@ def evaluate_detector_on_cache(
         if not np.any(m):
             return float("nan")
         pos_mask = y_bin[m] == 1
+        score_mat = sup_probs if use_sup_only else probs
         if active_audio_only:
             pos_mask = pos_mask & (norm_a_all[m] >= 0.5)
-            neg_s = clean_active_scores
+            neg_s = score_mat[clean_clip_mask][norm_a_all[clean_clip_mask] >= 0.5]
         else:
-            neg_s = clean_scores
-        pos_scores = probs[m][pos_mask]
+            neg_s = clean_sup_scores if use_sup_only else clean_scores
+        pos_scores = score_mat[m][pos_mask]
         if pos_scores.size == 0 or neg_s.size == 0:
             return float("nan")
         y_sub = np.concatenate([np.zeros(neg_s.size, dtype=np.int32), np.ones(pos_scores.size, dtype=np.int32)])
@@ -516,7 +565,9 @@ def evaluate_detector_on_cache(
         return _safe_roc_auc(y_sub, p_sub)
 
     physical_auroc = _subset_auroc(phys_ids)
+    physical_auroc_sup_only = _subset_auroc(phys_ids, use_sup_only=True)
     cyber_auroc = _subset_auroc(cyber_ids)
+    cyber_auroc_sup_only = _subset_auroc(cyber_ids, use_sup_only=True)
     cyber_onset_auroc = _subset_auroc(cyber_ids, sustained_filter=0)
     cyber_sustained_auroc = _subset_auroc(cyber_ids, sustained_filter=1)
     cyber_active_auroc = _subset_auroc(cyber_ids, active_audio_only=True)
@@ -602,7 +653,9 @@ def evaluate_detector_on_cache(
         "overall_auroc": overall_auroc,
         "overall_auroc_sup_only": overall_auroc_sup_only,
         "physical_auroc": physical_auroc,
+        "physical_auroc_sup_only": physical_auroc_sup_only,
         "cyber_auroc": cyber_auroc,
+        "cyber_auroc_sup_only": cyber_auroc_sup_only,
         "cyber_onset_auroc": cyber_onset_auroc,
         "cyber_sustained_auroc": cyber_sustained_auroc,
         "cyber_active_auroc": cyber_active_auroc,
@@ -610,9 +663,11 @@ def evaluate_detector_on_cache(
         "cyber_clip_auroc": cyber_clip_auroc,
         "auprc": auprc,
         "fpr_at_95_tpr": fpr95,
+        "fpr_at_95_tpr_sup_only": fpr95_sup_only,
         "f1_attack": f1_atk,
         "category_acc": cat_acc,
         "clean_fpr": clean_fpr,
+        "clean_fpr_sup_only": clean_fpr_sup_only,
         "pre_onset_fpr": float(pre_onset_fp / max(pre_onset_total, 1)),
         "time_to_detect_ms": float(np.mean(all_ttd_ms)) if all_ttd_ms else float("nan"),
         "ttd_frame_offset_ms": float(np.mean(all_ttd_offset_ms)) if all_ttd_offset_ms else float("nan"),
@@ -636,6 +691,7 @@ def evaluate_self_healing_localization(
     use_amp: bool = True,
     show_progress: bool = False,
     failover_soft_threshold: Optional[float] = 0.55,
+    failover_slope: float = DEFAULT_FAILOVER_SLOPE,
 ) -> Dict[str, Dict[str, Dict[str, float]]]:
     """Evaluate real end-to-end localization (`F1@20°`, `LE°`, `mean_w_v`) under Cyber Attacks + Clean.
 
@@ -657,18 +713,6 @@ def evaluate_self_healing_localization(
         "A2_Full_temporal_framediff_failover",
         "A2_Full_dual_cue_failover",
     ] + list(sota_models.keys())
-
-    sh_wrappers = {
-        "A2_Full_vision_quality_failover": SelfHealingMultimodalSystem(
-            a2_full_model, detectors["vision_quality"], mean, std, enable_failover=True
-        ),
-        "A2_Full_temporal_framediff_failover": SelfHealingMultimodalSystem(
-            a2_full_model, detectors["temporal_framediff"], mean, std, enable_failover=True
-        ),
-        "A2_Full_dual_cue_failover": SelfHealingMultimodalSystem(
-            a2_full_model, detectors["dual_cue"], mean, std, enable_failover=True
-        ),
-    }
 
     n_clips = len(val_dataset)
     results: Dict[str, Dict[str, Dict[str, float]]] = {s: {} for s in system_names}
@@ -716,7 +760,9 @@ def evaluate_self_healing_localization(
             ):
                 p_atk = detectors[det_key](cues=cues, feat_v=fv_al, feat_a=fa_al)["attack_prob"]
                 if failover_soft_threshold is not None:
-                    atk_sig = torch.sigmoid((p_atk - float(failover_soft_threshold)) / 0.06)
+                    atk_sig = torch.sigmoid(
+                        (p_atk - float(failover_soft_threshold)) / max(float(failover_slope), 1e-4)
+                    )
                 else:
                     atk_sig = p_atk
                 with torch.amp.autocast(device_type=device.type, enabled=amp_ok):
@@ -781,7 +827,6 @@ def evaluate_self_healing_localization(
             "mean_w_video": float(np.mean([results[s_name][c]["mean_w_video"] for c in CYBER_ATTACKS])),
         }
 
-    del sh_wrappers
     return results
 
 
@@ -997,6 +1042,7 @@ def run_security_seed(
         use_amp=use_amp,
         show_progress=show_progress,
         failover_soft_threshold=ev_cfg.get("failover_soft_threshold", 0.55),
+        failover_slope=float(ev_cfg.get("failover_slope", DEFAULT_FAILOVER_SLOPE)),
     )
     for b_name, b_vals in reused_sota.items():
         if b_name not in self_healing:
@@ -1220,12 +1266,29 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser.add_argument("--no-pretrained", action="store_true")
     parser.add_argument("--device", type=str, default=None)
     parser.add_argument("--output-json", type=str, default=None)
+    parser.add_argument("--base-model-config", type=str, default=None, help="Optional override (e.g., configs/q2_b2_causal.yaml).")
+    parser.add_argument("--base-checkpoint", type=str, default=None, help="Optional base checkpoint override (e.g., checkpoints/A2_Full_Causal/best.pt).")
+    parser.add_argument("--cache-dir", type=str, default=None, help="Optional feature cache directory override.")
+    parser.add_argument("--checkpoint-dir", type=str, default=None, help="Optional detector checkpoint directory override.")
+    parser.add_argument("--skip-sota-baselines", action="store_true", help="Skip SOTA baseline Self-Healing eval (e.g., for causal variant).")
     return parser.parse_args(argv)
 
 
 def main(argv: Optional[Sequence[str]] = None) -> Dict[str, Any]:
     args = parse_args(argv)
     cfg = copy.deepcopy(load_config(args.config))
+    if args.base_model_config:
+        cfg["base_model_config"] = args.base_model_config
+    if args.cache_dir:
+        cfg.setdefault("security", {}).setdefault("training", {})["cache_dir"] = args.cache_dir
+    if args.checkpoint_dir:
+        cfg.setdefault("security", {}).setdefault("training", {})["checkpoint_dir"] = args.checkpoint_dir
+    if args.skip_sota_baselines:
+        cfg.setdefault("security", {}).setdefault("evaluation", {})["baseline_configs"] = {}
+    if args.base_checkpoint:
+        ev_sc = cfg.setdefault("security", {}).setdefault("evaluation", {}).setdefault("seed_checkpoints", {})
+        for s_k in list(ev_sc.keys()) + [str(s) for s in (args.seeds or cfg.get("seeds", [42]))]:
+            ev_sc.setdefault(str(s_k), {})["A2_Full"] = args.base_checkpoint
     device = torch.device(args.device or ("cuda" if torch.cuda.is_available() else "cpu"))
 
     if device.type == "cuda":

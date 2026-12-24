@@ -29,6 +29,8 @@ from urllib.error import HTTPError, URLError
 
 from tqdm import tqdm
 
+from src.utils.power import prevent_system_sleep
+
 ZENODO_RECORD_ID = "7880637"
 ZENODO_API_URL = f"https://zenodo.org/api/records/{ZENODO_RECORD_ID}"
 REQUIRED_FILES = ("metadata_dev.zip", "foa_dev.zip", "video_dev.zip")
@@ -354,25 +356,26 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         "video_dev.zip": "video_dev",
     }
 
-    for fname in args.files:
-        info = manifest[fname]
-        zip_path = zips_dir / fname
-        download_file_resumable(
-            url=info["url"],
-            dest_path=zip_path,
-            expected_size=info["size"],
-            expected_md5=info["md5"],
-            verify_md5=not args.skip_md5,
-            workers=max(1, int(args.workers)),
-        )
-        if not args.no_extract:
-            extract_zip_archive(zip_path, dest_dir=root_dir, expected_subdir=subdir_map[fname])
-            if args.delete_zips and zip_path.exists():
-                zip_path.unlink()
-                print(f"[CLEAN] Deleted archive: {zip_path.name}")
+    with prevent_system_sleep():
+        for fname in args.files:
+            info = manifest[fname]
+            zip_path = zips_dir / fname
+            download_file_resumable(
+                url=info["url"],
+                dest_path=zip_path,
+                expected_size=info["size"],
+                expected_md5=info["md5"],
+                verify_md5=not args.skip_md5,
+                workers=max(1, int(args.workers)),
+            )
+            if not args.no_extract:
+                extract_zip_archive(zip_path, dest_dir=root_dir, expected_subdir=subdir_map[fname])
+                if args.delete_zips and zip_path.exists():
+                    zip_path.unlink()
+                    print(f"[CLEAN] Deleted archive: {zip_path.name}")
 
-    if args.verify_loader:
-        verify_real_dataset(Path(args.config))
+        if args.verify_loader:
+            verify_real_dataset(Path(args.config))
 
     return 0
 

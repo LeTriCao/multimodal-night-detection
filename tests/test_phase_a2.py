@@ -5,10 +5,14 @@
 from __future__ import annotations
 
 import copy
+import wave
+from pathlib import Path
 
+import numpy as np
 import pytest
 import torch
 
+from scripts.eval_recording_significance import paired_wilcoxon_and_bootstrap
 from scripts.run_multiseed import aggregate_seed_results, compare_models_significance
 from src.data.av_acs import apply_av_acs
 from src.data.degradation import DegradationTransform
@@ -270,3 +274,62 @@ def test_av_qagf_v3_detached_quality_grad_and_zero_leakage() -> None:
     assert not torch.allclose(c1["pred"], c2["pred"], atol=1e-4)
     assert float(s1["weights"][..., 0].abs().max().item()) == 0.0
     assert torch.allclose(s1["pred"], s2["pred"], atol=1e-5)
+
+
+def test_strict_degraded_cache_raises_on_missing_occlusion_cache(tmp_path: Path) -> None:
+    """SyncDataset must fail fast with FileNotFoundError when a val zero-leakage degraded PersonPrior cache is missing."""
+    root = tmp_path / "starss23"
+    foa_dir = root / "foa_dev" / "dev-test-tau"
+    meta_dir = root / "metadata_dev" / "dev-test-tau"
+    vid_dir = root / "video_dev" / "dev-test-tau"
+    for d in (foa_dir, meta_dir, vid_dir):
+        d.mkdir(parents=True, exist_ok=True)
+
+    rec_id = "fold4_room2_mix001"
+    with wave.open(str(foa_dir / f"{rec_id}.wav"), "wb") as wf:
+        wf.setnchannels(4)
+        wf.setsampwidth(2)
+        wf.setframerate(24000)
+        wf.writeframes(np.zeros((24000 * 3, 4), dtype=np.int16).tobytes())
+    (meta_dir / f"{rec_id}.csv").write_text("0,0,0,15,5,120\n", encoding="utf-8")
+    (vid_dir / f"{rec_id}.mp4").write_bytes(b"placeholder")
+
+    cfg = copy.deepcopy(load_config("configs/q2_a2_proposed.yaml"))
+    cfg["dataset"]["root_dir"] = str(root)
+    cfg["dataset"]["use_person_prior"] = True
+    cfg["dataset"]["strict_degraded_cache"] = True
+
+    with pytest.raises(FileNotFoundError, match="occ_040"):
+        SyncDataset(
+            cfg=cfg,
+            split="val",
+            degradation_mode="clean",
+            occlusion_ratio=0.4,
+            dummy_mode=False,
+            deterministic_degradation=True,
+        )
+
+    # Disabling strict_degraded_cache explicitly permits indexing without raising
+    cfg["dataset"]["strict_degraded_cache"] = False
+    ds_relaxed = SyncDataset(
+        cfg=cfg,
+        split="val",
+        degradation_mode="clean",
+        occlusion_ratio=0.4,
+        dummy_mode=False,
+        deterministic_degradation=True,
+    )
+    assert len(ds_relaxed) == 1
+
+
+def test_recording_level_paired_wilcoxon_and_bootstrap_n78() -> None:
+    """N=78 independent recording paired Wilcoxon + 10k bootstrap overcomes n=3 p_min=0.25 floor."""
+    rng = np.random.default_rng(42)
+    base_le = rng.normal(loc=19.2, scale=2.5, size=78)
+    prop_le = base_le - rng.normal(loc=0.65, scale=0.8, size=78)
+    stats_out = paired_wilcoxon_and_bootstrap(prop_le, base_le, n_boot=5000, seed=42)
+    assert stats_out["n_units"] == 78
+    assert stats_out["mean_diff"] < -0.3
+    assert stats_out["ci95_high"] < 0.0
+    assert stats_out["wilcoxon_p"] < 1e-4
+    assert stats_out["bootstrap_p"] < 1e-3

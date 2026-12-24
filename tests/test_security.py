@@ -13,6 +13,7 @@ from src.data.person_prior import compute_frame_diff_motion
 from src.data.sync_loader import SyncDataset, load_config
 from src.fusion import build_model
 from src.security.attack_detector import (
+    DEFAULT_FAILOVER_SLOPE,
     NUM_EXPLICIT_CUES,
     DualCueTamperingDetector,
     SelfHealingMultimodalSystem,
@@ -31,7 +32,7 @@ from src.security.attacks import (
     ZERO_SHOT_UNSEEN_ATTACKS,
     RGBAttackSimulator,
 )
-from src.security.eval_security import run_security_seed
+from src.security.eval_security import evaluate_self_healing_localization, run_security_seed
 
 
 def _make_dummy_5ch_clip(seed: int = 7) -> tuple[torch.Tensor, torch.Tensor]:
@@ -217,19 +218,20 @@ def test_phase_b1_end_to_end_dummy_pipeline_smoke() -> None:
         "A2_S1": "configs/q2_baselines/cross_attn.yaml"
     }
 
-    dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     res = run_security_seed(
         cfg=cfg,
         seed=42,
-        device=dev,
+        device=torch.device("cpu"),
         dummy_mode=True,
         no_pretrained=True,
         show_progress=False,
         save_checkpoints=False,
     )
-    assert res["detector_params"]["dual_cue"] < 300_000
+    assert res["detector_params"]["dual_cue"] == 140_050
     for det_name in ("vision_quality", "temporal_framediff", "dual_cue"):
         assert det_name in res["seen_benchmark"]
+        assert "overall_auroc_sup_only" in res["seen_benchmark"][det_name]
+        assert "fpr_at_95_tpr_sup_only" in res["seen_benchmark"][det_name]
         assert det_name in res["zero_shot_4to3"]["results"]
         assert "replay_timeshift" in res["zero_shot_leave_one_cyber_out"]
         assert "spatial_redirection" in res["zero_shot_leave_one_cyber_out"]
@@ -237,3 +239,50 @@ def test_phase_b1_end_to_end_dummy_pipeline_smoke() -> None:
     assert "A2_Full_dual_cue_failover" in sh
     assert "replay_timeshift" in sh["A2_Full_dual_cue_failover"]
     assert "cyber_mean" in sh["A2_Full_dual_cue_failover"]
+
+
+def test_self_healing_wrapper_and_eval_security_slope_exact_parity() -> None:
+    """Verify SelfHealingMultimodalSystem and evaluate_self_healing_localization use identical DEFAULT_FAILOVER_SLOPE."""
+    torch.manual_seed(13)
+    cfg = copy.deepcopy(load_config("configs/q2_a2_proposed.yaml"))
+    cfg["model"]["video"]["pretrained"] = False
+    cfg["dataset"]["dummy_num_val"] = 2
+    cfg["dataset"]["use_av_acs"] = False
+    base_model = build_model(cfg).eval()
+
+    detectors = {
+        "vision_quality": build_attack_detector("vision_quality").eval(),
+        "temporal_framediff": build_attack_detector("temporal_framediff").eval(),
+        "dual_cue": build_attack_detector("dual_cue").eval(),
+    }
+    assert detectors["dual_cue"].count_parameters() == 140_050
+
+    ds_val = SyncDataset(cfg, split="val", degradation_mode="clean", dummy_mode=True)
+    sim = RGBAttackSimulator({"seed": 42})
+
+    sh_eval = evaluate_self_healing_localization(
+        a2_full_model=base_model,
+        detectors=detectors,
+        sota_models={},
+        val_dataset=ds_val,
+        simulator=sim,
+        device=torch.device("cpu"),
+        batch_size=2,
+        use_amp=False,
+        failover_soft_threshold=0.55,
+        failover_slope=DEFAULT_FAILOVER_SLOPE,
+    )
+
+    sh_wrap = SelfHealingMultimodalSystem(
+        base_model=base_model,
+        detector=detectors["dual_cue"],
+        enable_failover=True,
+        failover_soft_threshold=0.55,
+        failover_slope=DEFAULT_FAILOVER_SLOPE,
+    ).eval()
+    vid_b = torch.stack([ds_val[0]["video"], ds_val[1]["video"]], dim=0)
+    aud_b = torch.stack([ds_val[0]["audio"], ds_val[1]["audio"]], dim=0)
+    with torch.no_grad():
+        w_out = sh_wrap(video=vid_b, audio=aud_b)
+    mean_wv_wrap = float(w_out["weights"][..., 0].mean().item())
+    assert abs(mean_wv_wrap - sh_eval["A2_Full_dual_cue_failover"]["clean"]["mean_w_video"]) < 1e-6

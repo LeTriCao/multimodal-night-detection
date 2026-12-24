@@ -201,6 +201,8 @@ class FOAFeatureExtractor(nn.Module):
         f_max: float = 12000.0,
         target_frames: int = 100,
         eps: float = 1e-6,
+        causal: bool = False,
+        causal_min_std: float = 0.5,
     ) -> None:
         super().__init__()
         self.sample_rate = int(sample_rate)
@@ -212,6 +214,8 @@ class FOAFeatureExtractor(nn.Module):
         self.f_max = float(f_max)
         self.target_frames = int(target_frames)
         self.eps = float(eps)
+        self.causal = bool(causal)
+        self.causal_min_std = float(causal_min_std)
 
         self.register_buffer("window", torch.hann_window(self.win_length, dtype=torch.float32))
         self.register_buffer(
@@ -243,6 +247,8 @@ class FOAFeatureExtractor(nn.Module):
             f_max=float(audio_cfg.get("f_max", 12000.0)),
             target_frames=target_frames,
             eps=float(audio_cfg.get("eps", 1e-6)),
+            causal=bool(audio_cfg.get("causal_dsp", False)),
+            causal_min_std=float(audio_cfg.get("causal_min_std", 0.5)),
         )
 
     def _fit_frames(self, spec: torch.Tensor) -> torch.Tensor:
@@ -270,16 +276,32 @@ class FOAFeatureExtractor(nn.Module):
         wav_flat = waveform.reshape(bsz * n_ch, n_samples).to(torch.float32)
 
         # STFT: [B*4, F, T] complex
-        stft_c = torch.stft(
-            wav_flat,
-            n_fft=self.n_fft,
-            hop_length=self.hop_length,
-            win_length=self.win_length,
-            window=self.window.to(device=wav_flat.device, dtype=wav_flat.dtype),
-            center=True,
-            pad_mode="reflect",
-            return_complex=True,
-        )
+        # When `self.causal=True`, uses left-only padding `(n_fft - hop_length, 0)` with `center=False`
+        # so STFT frame `k` reads strictly samples `<= (k + 1) * hop_length - 1` (0.0 ms future lookahead).
+        win = self.window.to(device=wav_flat.device, dtype=wav_flat.dtype)
+        if self.causal:
+            pad_left = max(0, self.n_fft - self.hop_length)
+            wav_padded = F.pad(wav_flat, (pad_left, 0), mode="constant", value=0.0)
+            stft_c = torch.stft(
+                wav_padded,
+                n_fft=self.n_fft,
+                hop_length=self.hop_length,
+                win_length=self.win_length,
+                window=win,
+                center=False,
+                return_complex=True,
+            )
+        else:
+            stft_c = torch.stft(
+                wav_flat,
+                n_fft=self.n_fft,
+                hop_length=self.hop_length,
+                win_length=self.win_length,
+                window=win,
+                center=True,
+                pad_mode="reflect",
+                return_complex=True,
+            )
         n_freqs, n_frames = stft_c.shape[-2], stft_c.shape[-1]
         stft_c = stft_c.reshape(bsz, n_ch, n_freqs, n_frames).permute(0, 1, 3, 2)  # [B, 4, T, F]
 
@@ -290,9 +312,21 @@ class FOAFeatureExtractor(nn.Module):
         mel_spec = torch.matmul(power_spec, mel_fb)  # [B, 4, T, M]
         log_mel = torch.log(mel_spec.clamp(min=0.0) + self.eps)
 
-        # Jointly standardize across all 4 Log-Mel channels to preserve level cues
-        lm_mean = log_mel.mean(dim=(1, 2, 3), keepdim=True)
-        lm_std = log_mel.std(dim=(1, 2, 3), keepdim=True).clamp(min=self.eps)
+        # Jointly standardize across all 4 Log-Mel channels to preserve inter-channel level cues.
+        if self.causal:
+            # Strictly causal cumulative running mean/std over STFT frames 0..t (0 future leakage)
+            frame_mean = log_mel.mean(dim=(1, 3), keepdim=True)  # [B, 1, T, 1]
+            frame_sq_mean = log_mel.pow(2).mean(dim=(1, 3), keepdim=True)  # [B, 1, T, 1]
+            steps = torch.arange(1, log_mel.shape[2] + 1, device=log_mel.device, dtype=log_mel.dtype).view(
+                1, 1, -1, 1
+            )
+            lm_mean = torch.cumsum(frame_mean, dim=2) / steps
+            cum_sq = torch.cumsum(frame_sq_mean, dim=2) / steps
+            min_var = max(self.causal_min_std ** 2, self.eps)
+            lm_std = torch.sqrt((cum_sq - lm_mean.pow(2)).clamp(min=min_var))
+        else:
+            lm_mean = log_mel.mean(dim=(1, 2, 3), keepdim=True)
+            lm_std = log_mel.std(dim=(1, 2, 3), keepdim=True).clamp(min=self.eps)
         log_mel_norm = (log_mel - lm_mean) / lm_std
 
         # 2) 3-channel Active Intensity Vector aligned with ACCDOA (x, y, z)

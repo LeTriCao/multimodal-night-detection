@@ -7,11 +7,13 @@ import copy
 import torch
 
 from scripts.benchmark_streaming import run_streaming_benchmark
+from src.data.audio_features import FOAFeatureExtractor
 from src.data.sync_loader import load_config
 from src.fusion import build_model
 from src.modalities.audio_encoder import AudioEncoder
 from src.modalities.conformer_audio import ResNetConformerAudioEncoder
 from src.modalities.video_encoder import VideoEncoder
+from src.security.attack_detector import SelfHealingMultimodalSystem, build_attack_detector
 
 
 def test_causal_video_and_audio_encoders_have_zero_future_leakage() -> None:
@@ -91,6 +93,46 @@ def test_av_qagf_causal_config_strict_end_to_end_causality_and_backward() -> Non
     assert all(torch.isfinite(g).all() for g in grads)
 
 
+def test_end_to_end_raw_waveform_to_self_healing_zero_future_leakage() -> None:
+    """Verify strict 0.0 ms future lookahead from raw 24 kHz FOA waveform through Causal DSP,
+    AV-QAGF-Causal, Dual-Cue Detector, and Self-Healing Failover.
+    """
+    torch.manual_seed(19)
+    cfg = copy.deepcopy(load_config("configs/q2_b2_causal.yaml"))
+    cfg["model"]["video"]["pretrained"] = False
+    cfg.setdefault("audio", {})["causal_dsp"] = True
+
+    dsp = FOAFeatureExtractor.from_config(cfg).eval()
+    base_model = build_model(cfg).eval()
+    det = build_attack_detector("dual_cue").eval()
+    det.fit_clean_reference(torch.randn(6, 20, 21) * 0.2)
+    sh_sys = SelfHealingMultimodalSystem(base_model, det, enable_failover=True, failover_soft_threshold=0.55).eval()
+
+    # 2.0s @ 24 kHz = 48,000 samples; first 1.0s = samples 0..23,999 -> STFT frames 0..49 -> 10Hz frames 0..9
+    wav_a = torch.randn(2, 4, 48000) * 0.25
+    wav_b = wav_a.clone()
+    wav_b[:, :, 24000:] += 9.0  # Perturb strictly future waveform samples (t >= 1.0 s)
+
+    vid_a = torch.randn(2, 20, 5, 224, 224)
+    vid_b = vid_a.clone()
+    vid_b[:, 10:] -= 8.0  # Perturb strictly future video frames (t >= 1.0 s)
+
+    with torch.no_grad():
+        feat_a = dsp(wav_a)
+        feat_b = dsp(wav_b)
+        assert feat_a.shape == (2, 7, 100, 64)
+        assert torch.allclose(feat_a[:, :, :50, :], feat_b[:, :, :50, :], atol=1e-6), (
+            "Causal FOAFeatureExtractor leaked future raw waveform samples into past STFT/Log-Mel frames!"
+        )
+
+        out_a = sh_sys(video=vid_a, audio=feat_a)
+        out_b = sh_sys(video=vid_b, audio=feat_b)
+
+    assert torch.allclose(out_a["pred"][:, :10], out_b["pred"][:, :10], atol=1e-5)
+    assert torch.allclose(out_a["weights"][:, :10], out_b["weights"][:, :10], atol=1e-5)
+    assert torch.allclose(out_a["attack_prob"][:, :10], out_b["attack_prob"][:, :10], atol=1e-6)
+
+
 def test_streaming_benchmark_dummy_smoke() -> None:
     report = run_streaming_benchmark(
         device=torch.device("cpu"),
@@ -98,5 +140,7 @@ def test_streaming_benchmark_dummy_smoke() -> None:
     )
     assert report["non_causal_av_qagf"]["algorithmic_lookahead_ms"] == 2000.0
     assert report["causal_av_qagf"]["algorithmic_lookahead_ms"] == 0.0
-    assert report["causal_av_qagf_plus_dual_cue"]["detector_params"] < 300_000
+    assert report["causal_av_qagf_plus_dual_cue"]["detector_params"] == 140_050
     assert report["causal_av_qagf"]["batch_1"]["fps"] > 0.0
+    assert "unbuffered_100ms_step_rtf" in report["causal_av_qagf"]["batch_1"]
+    assert report["causal_av_qagf_plus_dual_cue"]["live_100ms_step_profile"]["frame_hop_budget_ms"] == 100.0

@@ -70,13 +70,14 @@ def render_person_prior_heatmap(
     gx = torch.exp(-0.5 * (dx / sx).pow(2))  # [N, W]
     gy = torch.exp(-0.5 * ((ys.unsqueeze(0) - cy) / sy).pow(2)) * conf  # [N, H]
 
-    # Process in cache-friendly chunks to keep peak working set inside CPU L3 cache
-    n_total = b_cat.shape[0]
-    chunk = 16
-    for start in range(0, n_total, chunk):
-        end = min(start + chunk, n_total)
-        blobs = gy[start:end].unsqueeze(2) * gx[start:end].unsqueeze(1)  # [c, H, W]
-        out_hw.index_reduce_(0, f_idx[start:end], blobs, "amax", include_self=True)
+    # Group contiguous boxes per frame (`f_idx` is monotonically sorted 0..T-1) using stable PyTorch ops
+    uniq_t, counts = torch.unique_consecutive(f_idx, return_counts=True)
+    cursor = 0
+    for t_val, cnt in zip(uniq_t.tolist(), counts.tolist()):
+        end = cursor + cnt
+        blobs = gy[cursor:end].unsqueeze(2) * gx[cursor:end].unsqueeze(1)  # [cnt, H, W]
+        out_hw[t_val] = torch.maximum(out_hw[t_val], blobs.amax(dim=0))
+        cursor = end
 
     return out_hw.unsqueeze(1).clamp(0.0, 1.0)
 

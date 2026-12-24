@@ -1,7 +1,7 @@
 """Dual-Cue Cross-Modal Tampering Detector, Vision/Temporal Baselines & Self-Healing Failover (Phase B1.2-B1.3).
 
 Design targets (PLAN_Q2.md):
-    - Lightweight (< 0.3M trainable parameters; proposed Dual-Cue uses ~95K params)
+    - Lightweight (< 0.3M trainable parameters; proposed Dual-Cue uses 140,050 params = 140.1K)
     - Strictly causal temporal architecture (left-padded CausalConv1d + Unidirectional GRU)
       so `p_attack(t)` depends ONLY on frames `0..t` (0 future leakage)
     - Combines three complementary tampering cue groups at 10 Hz:
@@ -60,18 +60,19 @@ CUE_NAMES: Tuple[str, ...] = (
 )
 
 NUM_EXPLICIT_CUES: int = len(CUE_NAMES)  # 21
+DEFAULT_FAILOVER_SLOPE: float = 0.05
 INTRA_INDICES: Tuple[int, ...] = (0, 2, 3, 4, 5, 6)  # strictly visual (excludes q_a)
 TEMPORAL_INDICES: Tuple[int, ...] = (0, 2, 3, 4, 5, 6, 7, 8, 9, 10)  # visual + temporal (no audio)
 
-_CACHED_SPHERE_GRIDS: Dict[Tuple[int, int, str], torch.Tensor] = {}
+_CACHED_SPHERE_GRIDS: Dict[Tuple[int, int], torch.Tensor] = {}
 
 
 def _get_sphere_grid_xyz(grid_h: int, grid_w: int, device: torch.device) -> torch.Tensor:
-    """Cached `[grid_h*grid_w, 3]` unit 3D direction vectors for equirectangular grid cells."""
-    key = (int(grid_h), int(grid_w), str(device))
+    """Cached `[grid_h*grid_w, 3]` unit 3D direction vectors (stored on CPU to avoid CUDA atexit teardown hazards)."""
+    key = (int(grid_h), int(grid_w))
     if key not in _CACHED_SPHERE_GRIDS:
-        u = (torch.arange(grid_w, dtype=torch.float32, device=device) + 0.5) / float(grid_w)
-        v = (torch.arange(grid_h, dtype=torch.float32, device=device) + 0.5) / float(grid_h)
+        u = (torch.arange(grid_w, dtype=torch.float32) + 0.5) / float(grid_w)
+        v = (torch.arange(grid_h, dtype=torch.float32) + 0.5) / float(grid_h)
         vv, uu = torch.meshgrid(v, u, indexing="ij")
         az = (180.0 - 360.0 * uu) * (math.pi / 180.0)
         el = (90.0 - 180.0 * vv) * (math.pi / 180.0)
@@ -79,7 +80,7 @@ def _get_sphere_grid_xyz(grid_h: int, grid_w: int, device: torch.device) -> torc
         y = torch.cos(el) * torch.sin(az)
         z = torch.sin(el)
         _CACHED_SPHERE_GRIDS[key] = torch.stack([x, y, z], dim=-1).reshape(-1, 3)
-    return _CACHED_SPHERE_GRIDS[key]
+    return _CACHED_SPHERE_GRIDS[key].to(device=device)
 
 
 def extract_tampering_cues(
@@ -302,7 +303,7 @@ class _BaseCausalTamperingDetector(nn.Module):
 
 
 class DualCueTamperingDetector(_BaseCausalTamperingDetector):
-    """Proposed Room-Invariant Dual-Cue Cross-Modal Tampering Detector (~145K params << 0.3M budget).
+    """Proposed Room-Invariant Dual-Cue Cross-Modal Tampering Detector (140,050 params = 140.1K << 0.3M budget).
 
     Fuses all 3 cue groups (Intra-Modal Quality + Temporal Consistency + Cross-Modal Physical
     Consistency), strictly causal audio-weighted cumulative cross-modal evidence, and
@@ -320,7 +321,7 @@ class DualCueTamperingDetector(_BaseCausalTamperingDetector):
         conv_kernel: int = 3,
         dropout: float = 0.30,
         ood_gain: float = 0.85,
-        ood_deadzone: float = 1.5,
+        ood_deadzone: float = 3.5,
         use_ood_residual: bool = True,
     ) -> None:
         super().__init__(ood_gain=ood_gain, ood_deadzone=ood_deadzone)
@@ -573,7 +574,7 @@ def build_attack_detector(detector_type: str, cfg: Optional[Dict[str, Any]] = No
             conv_kernel=int(d_cfg.get("conv_kernel", 3)),
             dropout=float(d_cfg.get("dropout", 0.30)),
             ood_gain=float(d_cfg.get("ood_gain", 0.85)),
-            ood_deadzone=float(d_cfg.get("ood_deadzone", 1.5)),
+            ood_deadzone=float(d_cfg.get("ood_deadzone", 3.5)),
             use_ood_residual=bool(d_cfg.get("use_ood_residual", True)),
         )
     if name == "vision_quality":
@@ -615,6 +616,7 @@ class SelfHealingMultimodalSystem(nn.Module):
         imagenet_std: Sequence[float] = (0.229, 0.224, 0.225),
         enable_failover: bool = True,
         failover_soft_threshold: Optional[float] = None,
+        failover_slope: float = DEFAULT_FAILOVER_SLOPE,
     ) -> None:
         super().__init__()
         self.base_model = base_model
@@ -623,6 +625,7 @@ class SelfHealingMultimodalSystem(nn.Module):
         self.imagenet_std = tuple(imagenet_std)
         self.enable_failover = bool(enable_failover)
         self.failover_soft_threshold = failover_soft_threshold
+        self.failover_slope = float(failover_slope)
 
     def forward(
         self,
@@ -658,7 +661,9 @@ class SelfHealingMultimodalSystem(nn.Module):
         if self.enable_failover:
             if self.failover_soft_threshold is not None:
                 # Optional steepened failover gate around calibrated operating threshold
-                atk_signal = torch.sigmoid((p_attack - float(self.failover_soft_threshold)) / 0.05)
+                atk_signal = torch.sigmoid(
+                    (p_attack - float(self.failover_soft_threshold)) / max(self.failover_slope, 1e-4)
+                )
             else:
                 atk_signal = p_attack
             safe_f = self.base_model.fusion_module(v_out, a_out, attack_prob=atk_signal)

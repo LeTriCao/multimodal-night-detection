@@ -28,7 +28,7 @@ security:
     conv_kernel: 3
     dropout: 0.30
     ood_gain: 0.85
-    ood_deadzone: 1.5
+    ood_deadzone: 3.5
     use_ood_residual: true
 
   training:
@@ -38,6 +38,8 @@ security:
     learning_rate: 1.0e-3
     weight_decay: 1.5e-3
     category_loss_weight: 0.25
+    clean_room_jitter_prob: 0.65
+    neg_loss_weight: 1.8
     grad_clip_norm: 1.0
     amp: true
     cache_dir: data/starss23/_cache/phase_b1_features
@@ -50,6 +52,7 @@ security:
     ang_threshold_deg: 20.0
     ttd_threshold: 0.5
     failover_soft_threshold: 0.55
+    failover_slope: 0.05
     # Base model checkpoints per seed (frozen Problem A foundation + SOTA baselines)
     seed_checkpoints:
       "42":
