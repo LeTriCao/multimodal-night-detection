@@ -189,11 +189,14 @@ def _load_single_model(
         ckpt_p = Path(ckpt_str)
         if not ckpt_p.exists():
             raise FileNotFoundError(f"Missing checkpoint: {ckpt_p}")
-        ckpt = torch.load(ckpt_p, map_location=device, weights_only=False)
+        # Load checkpoint dict on CPU first so optimizer_state_dict never allocates CUDA VRAM
+        ckpt = torch.load(ckpt_p, map_location="cpu", weights_only=False)
         if "config" in ckpt:
             cfg_use = copy.deepcopy(ckpt["config"])
-        mod = build_model(cfg_use).to(device)
+        mod = build_model(cfg_use)
         mod.load_state_dict(ckpt["model_state_dict"])
+        del ckpt
+        mod = mod.to(device)
     mod.eval()
     for p in mod.parameters():
         p.requires_grad = False
