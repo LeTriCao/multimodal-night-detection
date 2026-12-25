@@ -193,11 +193,11 @@ def plot_fig1_a2_scenario_3seed(results_dir: Path, out_dir: Path) -> Optional[Pa
         p_a = c3.get("A2_A", {}).get("macro_4scenarios_per_recording", {}).get("le_deg", {}).get("wilcoxon_p", 0.01)
         p_s2 = c3.get("A2_S2", {}).get("macro_4scenarios_per_recording", {}).get("le_deg", {}).get("wilcoxon_p", 0.05)
         note_txt = (
-            f"AV-QAGF: lowest mean LE° (4/4 scenarios)\n"
-            f"Wilcoxon N={n_rec} rec: p={p_a:.1e} vs A2_A, p={p_s2:.3f} vs S2"
+            f"AV-QAGF: lowest/tied-best LE° (4/4 scenarios)\n"
+            f"Wilcoxon N={n_rec} rec: p={p_a:.1e} vs A2_A, p={p_s2:.1e} vs S2"
         )
     else:
-        note_txt = "AV-QAGF: lowest mean LE° across all 4 scenarios"
+        note_txt = "AV-QAGF: lowest/tied-best LE° across all 4 scenarios"
 
     ax2.annotate(
         note_txt,
@@ -215,9 +215,10 @@ def plot_fig1_a2_scenario_3seed(results_dir: Path, out_dir: Path) -> Optional[Pa
 
 
 def plot_fig2_a2_occlusion_3seed(results_dir: Path, out_dir: Path) -> Optional[Path]:
-    """Fig 2: 3-Seed Pure Occlusion Sweep (0% -> 100%) F1 stability & adaptive w_video suppression."""
+    """Fig 2: (a) 3-Seed Pure Occlusion Sweep (0% -> 100%) F1 stability & (b) Visual Gate Suppression."""
     a2_full = _load_json(results_dir / "A2_Full_multiseed_summary.json")
     a2_a = _load_json(results_dir / "A2_A_multiseed_summary.json")
+    a2_s3 = _load_json(results_dir / "A2_S3_multiseed_summary.json")
     a2_v = _load_json(results_dir / "A2_V_eval.json")
     v1_e05 = _load_json(results_dir / "E05_eval.json")
     v1_e01 = _load_json(results_dir / "E01_eval.json")
@@ -227,65 +228,138 @@ def plot_fig2_a2_occlusion_3seed(results_dir: Path, out_dir: Path) -> Optional[P
     ratios = ["0.0", "0.2", "0.4", "0.6", "0.8", "1.0"]
     xs = np.array([float(r) * 100.0 for r in ratios])
 
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12.4, 4.5))
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(13.0, 4.7))
 
     full_m = np.array([a2_full["occlusion_sweep"][r]["f1_mean"] for r in ratios])
     full_s = np.array([a2_full["occlusion_sweep"][r]["f1_std"] for r in ratios])
     ax1.plot(xs, full_m, "-o", color=PALETTE["proposed"], lw=2.3, ms=6, label="AV-QAGF (Proposed, 3 seeds)")
     ax1.fill_between(xs, full_m - full_s, full_m + full_s, color=PALETTE["proposed"], alpha=0.18)
 
-    if a2_a is not None and "occlusion_sweep" in a2_a:
-        aa_m = np.array([a2_a["occlusion_sweep"][r]["f1_mean"] for r in ratios])
-        aa_s = np.array([a2_a["occlusion_sweep"][r]["f1_std"] for r in ratios])
-        ax1.plot(xs, aa_m, "--s", color=PALETTE["audio"], lw=1.9, ms=5.5, label="A2_A ResNet-Conformer (3 seeds)")
-        ax1.fill_between(xs, aa_m - aa_s, aa_m + aa_s, color=PALETTE["audio"], alpha=0.14)
+    if a2_a is not None and "scenarios" in a2_a:
+        if a2_a.get("occlusion_sweep"):
+            aa_m = np.array([a2_a["occlusion_sweep"][r]["f1_mean"] for r in ratios])
+            aa_s = np.array([a2_a["occlusion_sweep"][r]["f1_std"] for r in ratios])
+        else:
+            aa_m = np.full_like(xs, float(a2_a["scenarios"]["clean"]["f1_mean"]))
+            aa_s = np.full_like(xs, float(a2_a["scenarios"]["clean"]["f1_std"]))
+        ax1.plot(xs, aa_m, "--s", color=PALETTE["audio"], lw=1.9, ms=5.2, label="A2_A ResNet-Conformer (3 seeds)")
+        ax1.fill_between(xs, aa_m - aa_s, aa_m + aa_s, color=PALETTE["audio"], alpha=0.13)
 
     if v1_e05 is not None and "occlusion_sweep" in v1_e05:
         e5_m = np.array([v1_e05["occlusion_sweep"][r]["f1"] * 100.0 for r in ratios])
-        ax1.plot(xs, e5_m, ":^", color=PALETTE["v1_e05"], lw=1.7, ms=5.5, label="v1-E05 Soft Gated (baseline)")
+        ax1.plot(xs, e5_m, ":^", color=PALETTE["v1_e05"], lw=1.8, ms=5.5, label="v1-E05 Soft Gated (1 seed)")
 
     if a2_v is not None and "occlusion_sweep" in a2_v:
         av_m = np.array([a2_v["occlusion_sweep"][r]["f1"] * 100.0 for r in ratios])
-        ax1.plot(xs, av_m, "-.d", color=PALETTE["video"], lw=1.6, ms=5, label="A2_V Video-Only (+Prior, 1 seed)")
+        ax1.plot(xs, av_m, "-.d", color=PALETTE["video"], lw=1.7, ms=5, label="A2_V Video-Only (+Prior, 1 seed)")
 
     if v1_e01 is not None and "occlusion_sweep" in v1_e01:
         e1_m = np.array([v1_e01["occlusion_sweep"][r]["f1"] * 100.0 for r in ratios])
-        ax1.plot(xs, e1_m, ":", color="#95A5A6", lw=1.4, ms=4, label="v1-E01 Video-Only (1 seed)")
+        ax1.plot(xs, e1_m, ":", color="#95A5A6", lw=1.5, ms=4.2, label="v1-E01 Video-Only (1 seed)")
 
-    ax1.set_xlabel("Pure Person Occlusion Ratio (%)")
+    occ100_wv = float(a2_full["occlusion_sweep"]["1.0"]["w_v_mean"])
+    occ100_gain = float(full_m[-1]) - (float(v1_e05["occlusion_sweep"]["1.0"]["f1"] * 100.0) if v1_e05 else 51.9)
+    ax1.annotate(
+        f"100% Pure Occ: {full_m[-1]:.1f}% (+{occ100_gain:.1f}pp vs v1-E05)\n"
+        f"Sharp 360° room bg keeps $w_v$={occ100_wv:.3f}",
+        xy=(100.0, float(full_m[-1])),
+        xytext=(36.0, 39.0),
+        arrowprops={"arrowstyle": "->", "color": PALETTE["proposed"], "lw": 1.25},
+        fontsize=7.7,
+        bbox={"boxstyle": "round,pad=0.28", "fc": "#FDEDEC", "ec": PALETTE["proposed"], "alpha": 0.94},
+    )
+
+    ax1.set_xlabel("Pure Person Occlusion Ratio (%)  [No Motion Blur]")
     ax1.set_ylabel("Detection F1@20° (%) ↑")
     ax1.set_xlim(-4, 104)
     ax1.set_ylim(-2, 74)
     ax1.set_title("(a) Localization F1@20° Under Pure Progressive Occlusion")
-    ax1.legend(loc="center right", framealpha=0.92, fontsize=8.0)
+    ax1.legend(loc="lower left", bbox_to_anchor=(0.35, 0.14), framealpha=0.93, fontsize=7.6)
 
-    wv_m = np.array([a2_full["occlusion_sweep"][r]["w_v_mean"] for r in ratios])
-    wv_s = np.array([a2_full["occlusion_sweep"][r]["w_v_std"] for r in ratios])
-    ax2.plot(xs, wv_m, "-o", color=PALETTE["proposed"], lw=2.3, ms=6, label="AV-QAGF $w_v$ (Proposed, 3 seeds)")
-    ax2.fill_between(xs, np.maximum(0, wv_m - wv_s), wv_m + wv_s, color=PALETTE["proposed"], alpha=0.18)
+    # Panel (b): Scenario-wise Visual Gate Weight w_v Suppression across 4 Scenarios
+    x2 = np.arange(len(SCENARIO_KEYS))
+    w2 = 0.25
 
-    v1_occ100 = 0.289
-    if v1_e05 is not None and "occlusion_sweep" in v1_e05:
-        v1_wv = np.array([v1_e05["occlusion_sweep"][r]["mean_w_video"] for r in ratios])
-        v1_occ100 = float(v1_wv[-1])
-        ax2.plot(xs, v1_wv, "--^", color=PALETTE["v1_e05"], lw=1.9, ms=5.5, label="v1-E05 Soft Gate $w_v$ (leaking)")
+    if v1_e05 is not None:
+        v1_wv = [float(v1_e05["scenarios"][s]["mean_w_video"]) for s in SCENARIO_KEYS]
+        ax2.bar(
+            x2 - w2,
+            v1_wv,
+            width=w2 * 0.92,
+            color=PALETTE["v1_e05"],
+            edgecolor="#FFFFFF",
+            lw=0.45,
+            hatch="..",
+            label="v1-E05 Soft Gate (1 seed, leaking)",
+        )
+    else:
+        v1_wv = [0.318, 0.292, 0.287, 0.329]
 
-    ax2.axhline(0.08, color="#27AE60", linestyle=":", lw=1.2, label="Gate A1 suppression target ($w_v < 0.08$)")
-    ax2.set_xlabel("Pure Person Occlusion Ratio (%)")
-    ax2.set_ylabel("Visual Modality Weight $w_v$")
-    ax2.set_xlim(-4, 104)
-    ax2.set_ylim(-0.03, 0.58)
-    ax2.set_title("(b) Adaptive Visual Gate Suppression vs. Soft-Gate Leakage")
-    ax2.legend(loc="upper right", framealpha=0.92, fontsize=8.0)
+    if a2_s3 is not None:
+        s3_m = [float(a2_s3["scenarios"][s]["w_v_mean"]) for s in SCENARIO_KEYS]
+        s3_s = [float(a2_s3["scenarios"][s]["w_v_std"]) for s in SCENARIO_KEYS]
+        ax2.bar(
+            x2,
+            s3_m,
+            width=w2 * 0.92,
+            yerr=s3_s,
+            capsize=2.0,
+            error_kw={"lw": 0.85, "ecolor": "#222222"},
+            color=PALETTE["s3_evid"],
+            edgecolor="#FFFFFF",
+            lw=0.45,
+            hatch="xx",
+            label="A2_S3 Evidential/TMC (3 seeds)",
+        )
+    else:
+        s3_m = [0.243, 0.179, 0.237, 0.218]
 
-    tight_ratio = v1_occ100 / max(float(wv_m[-1]), 1e-4)
+    prop_m = [float(a2_full["scenarios"][s]["w_v_mean"]) for s in SCENARIO_KEYS]
+    prop_s = [float(a2_full["scenarios"][s]["w_v_std"]) for s in SCENARIO_KEYS]
+    bars_prop = ax2.bar(
+        x2 + w2,
+        prop_m,
+        width=w2 * 0.92,
+        yerr=prop_s,
+        capsize=2.0,
+        error_kw={"lw": 0.9, "ecolor": "#222222"},
+        color=PALETTE["proposed"],
+        edgecolor="#1A1A1A",
+        lw=1.05,
+        label="AV-QAGF (Proposed, 3 seeds)",
+    )
+    for idx_b, bar in enumerate(bars_prop):
+        val = prop_m[idx_b]
+        err = prop_s[idx_b]
+        ax2.text(
+            bar.get_x() + bar.get_width() / 2.0,
+            val + err + 0.012,
+            f"{val:.3f}",
+            ha="center",
+            va="bottom",
+            fontsize=7.4,
+            fontweight="bold",
+            color=PALETTE["proposed"],
+        )
+
+    ax2.axhline(0.08, color="#27AE60", linestyle=":", lw=1.3, label="Gate A1 suppression target ($w_v < 0.08$)")
+    ax2.set_xticks(x2)
+    ax2.set_xticklabels(SCENARIO_LABELS)
+    ax2.set_ylabel("Mean Visual Modality Weight $w_v$ ↓ (Degraded)")
+    ax2.set_ylim(0.0, 0.62)
+    ax2.set_title("(b) Explicit Quality-Biased Gate vs. Soft / Evidential Leakage")
+    ax2.legend(loc="upper right", framealpha=0.93, fontsize=7.6)
+
+    blur_wv = max(prop_m[2], 1e-4)
+    tight_v1 = v1_wv[2] / blur_wv
+    tight_s3 = s3_m[2] / blur_wv
     ax2.annotate(
-        f"0% Occ: $w_v$={wv_m[0]:.3f}\n100% Occ: $w_v$={wv_m[-1]:.3f}\n({tight_ratio:.1f}× tighter than v1)",
-        xy=(100.0, float(wv_m[-1])),
-        xytext=(44.0, 0.16),
-        arrowprops={"arrowstyle": "->", "color": PALETTE["proposed"], "lw": 1.3},
-        fontsize=8.1,
-        bbox={"boxstyle": "round,pad=0.3", "fc": "#FDEDEC", "ec": PALETTE["proposed"]},
+        f"Blur+Occ $w_v$={prop_m[2]:.3f}\n({tight_v1:.1f}× < v1-E05, {tight_s3:.1f}× < Evid.)",
+        xy=(2.0 + w2, prop_m[2] + 0.045),
+        xytext=(1.05, 0.37),
+        arrowprops={"arrowstyle": "->", "color": PALETTE["proposed"], "lw": 1.25},
+        fontsize=7.8,
+        bbox={"boxstyle": "round,pad=0.28", "fc": "#FDEDEC", "ec": PALETTE["proposed"], "alpha": 0.94},
     )
 
     fig.tight_layout()
@@ -677,7 +751,7 @@ def plot_fig5_b1_self_healing_impact(
         ax_top.plot(t_axis, wv_safe, "-s", color=PALETTE["causal"], lw=1.9, ms=3.3, label="$w_v^{\\mathrm{safe}}$ (Failover)")
         ax_top.set_ylim(-0.06, 1.09)
         ax_top.set_ylabel("Score / Weight")
-        ax_top.set_title("(b) Real-Time Failover Trace (Spatial Redirection @ t = 0.8 s)", pad=26)
+        ax_top.set_title("(b) Real-Time Failover Trace (Spatial Redirection @ t = 0.8 s)", pad=31)
         # Place legend cleanly above ax_top (below title) -> zero curve overlap!
         ax_top.legend(
             loc="lower center",

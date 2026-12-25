@@ -1302,6 +1302,16 @@ def main(argv: Optional[Sequence[str]] = None) -> Dict[str, Any]:
 
     results_dir = Path(cfg.get("security", {}).get("training", {}).get("results_dir", "results"))
     results_dir.mkdir(parents=True, exist_ok=True)
+    is_custom_backbone = bool(args.base_model_config or args.base_checkpoint)
+    seed_prefix = "phase_b1_security"
+    if is_custom_backbone:
+        custom_stem = Path(args.output_json).stem if args.output_json else "phase_b_custom"
+        for s_tag in seeds:
+            suf = f"_s{s_tag}"
+            if custom_stem.endswith(suf):
+                custom_stem = custom_stem[: -len(suf)]
+                break
+        seed_prefix = f"{custom_stem}_seed"
 
     per_seed_outputs: List[Dict[str, Any]] = []
     with prevent_system_sleep(enabled=not args.dummy):
@@ -1315,7 +1325,7 @@ def main(argv: Optional[Sequence[str]] = None) -> Dict[str, Any]:
             )
 
         for seed in seeds:
-            seed_json = results_dir / f"phase_b1_security_s{seed}.json"
+            seed_json = results_dir / f"{seed_prefix}_s{seed}.json"
             if not args.dummy and not args.force_retrain and seed_json.exists():
                 print(f"[RESUME] Loading completed Phase B1 seed={seed} from {seed_json}")
                 with seed_json.open("r", encoding="utf-8") as f:
