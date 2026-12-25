@@ -309,10 +309,12 @@ class SyncDataset(Dataset):
         self.degradation_mode = str(degradation_mode)
         self.occlusion_ratio = occlusion_ratio
         self.seed = int(cfg.get("seed", ds_cfg.get("seed", 42)))
+        self.deg_seed = int(cfg.get("degradation", {}).get("seed", self.seed))
         self.load_video = bool(load_video)
         self.load_audio = bool(load_audio)
         self.use_av_acs = bool(ds_cfg.get("use_av_acs", False)) and (self.split == "train")
         self.use_person_prior = bool(ds_cfg.get("use_person_prior", False))
+        self.strict_degraded_cache = bool(ds_cfg.get("strict_degraded_cache", True))
         self.internal_val_ratio = float(ds_cfg.get("internal_val_ratio", 0.0))
 
         self.dummy_mode = (
@@ -456,28 +458,59 @@ class SyncDataset(Dataset):
                 else:
                     common_ids = sorted(cid for r in sorted_rooms if r not in val_rooms for cid in room_groups[r])
 
+        def _resolve_seeded_file(folder: Path, cid: str) -> Optional[Path]:
+            for s_try in (self.deg_seed, self.seed):
+                cand = folder / f"{cid}_s{s_try}.pt"
+                if cand.exists():
+                    return cand
+            return None
+
+        deg_prior_subdir: Optional[str] = None
+        if self.occlusion_ratio is not None and float(self.occlusion_ratio) > 0.0:
+            pct = int(round(float(self.occlusion_ratio) * 100.0))
+            if self.degradation_mode == "clean":
+                deg_prior_subdir = f"occ_{pct:03d}"
+            elif self.degradation_mode == "blur_occlusion":
+                deg_prior_subdir = f"blur_occ_{pct:03d}"
+        elif self.degradation_mode in ("low_light", "blur_occlusion", "extreme"):
+            deg_prior_subdir = self.degradation_mode
+
+        requires_strict_deg_prior = (
+            self.load_video
+            and self.use_person_prior
+            and self.split == "val"
+            and self.deterministic_degradation
+            and deg_prior_subdir is not None
+        )
+
         for clip_id in common_ids:
             wav_path = audio_map[clip_id]
             vid_path = video_map.get(clip_id)
             csv_path = meta_map[clip_id]
             foa_cache_path = self._cache_root / "foa_feats" / f"{clip_id}.pt"
             extreme_variant = "multimodal" if self.load_video else "audio_only"
-            extreme_cache_path = (
-                self._cache_root
-                / "foa_feats_extreme"
-                / extreme_variant
-                / f"{clip_id}_s{self.seed}.pt"
+            extreme_cache_path = _resolve_seeded_file(
+                self._cache_root / "foa_feats_extreme" / extreme_variant, clip_id
             )
             jpack_path = self._cache_root / "video_224_10fps" / f"{clip_id}.jpack"
             clean_prior_path = self._cache_root / "person_prior_boxes" / "clean" / f"{clip_id}.pt"
             deg_prior_path = (
-                self._cache_root
-                / "person_prior_boxes"
-                / self.degradation_mode
-                / f"{clip_id}_s{self.seed}.pt"
-                if self.degradation_mode in ("low_light", "blur_occlusion", "extreme")
+                _resolve_seeded_file(self._cache_root / "person_prior_boxes" / deg_prior_subdir, clip_id)
+                if deg_prior_subdir is not None
                 else None
             )
+            if requires_strict_deg_prior and deg_prior_path is None and self.strict_degraded_cache:
+                expected_p = (
+                    self._cache_root
+                    / "person_prior_boxes"
+                    / str(deg_prior_subdir)
+                    / f"{clip_id}_s{self.deg_seed}.pt"
+                )
+                raise FileNotFoundError(
+                    f"Missing zero-leakage degraded YOLOv8n PersonPrior cache: '{expected_p}'. "
+                    f"Run `python -m scripts.build_person_prior_cache --occlusion-sweep` or set "
+                    f"`dataset.strict_degraded_cache: false`."
+                )
             duration = _get_wav_duration_sec(wav_path)
             max_start = max(0.0, duration - self.clip_duration_sec)
             n_windows = int(math.floor(max_start / self.clip_hop_sec)) + 1
@@ -492,10 +525,10 @@ class SyncDataset(Dataset):
                             "audio_path": wav_path,
                             "meta_path": csv_path,
                             "foa_cache_path": foa_cache_path if foa_cache_path.exists() else None,
-                            "extreme_cache_path": extreme_cache_path if extreme_cache_path.exists() else None,
+                            "extreme_cache_path": extreme_cache_path,
                             "jpack_path": jpack_path if jpack_path.exists() else None,
                             "clean_prior_path": clean_prior_path if clean_prior_path.exists() else None,
-                            "deg_prior_path": deg_prior_path if (deg_prior_path is not None and deg_prior_path.exists()) else None,
+                            "deg_prior_path": deg_prior_path,
                         }
                     )
 
@@ -690,12 +723,19 @@ class SyncDataset(Dataset):
                     image_size=self.image_size,
                     cap_cache=self._video_cap_cache,
                 )
+            is_occ_sweep = (
+                self.occlusion_ratio is not None
+                and float(self.occlusion_ratio) > 0.0
+                and self.degradation_mode in ("clean", "blur_occlusion")
+            )
             use_deg_prior_cache = (
                 self.use_person_prior
                 and self.split == "val"
                 and self.deterministic_degradation
-                and self.occlusion_ratio is None
-                and self.degradation_mode in ("low_light", "blur_occlusion", "extreme")
+                and (
+                    (self.occlusion_ratio is None and self.degradation_mode in ("low_light", "blur_occlusion", "extreme"))
+                    or is_occ_sweep
+                )
                 and entry.get("deg_prior_path") is not None
             )
             if self.use_person_prior and not use_deg_prior_cache:
@@ -731,7 +771,8 @@ class SyncDataset(Dataset):
 
         if use_foa_cache:
             audio_feat = self._load_cached_foa_slice(entry["foa_cache_path"], start_sec)
-            if self.load_video and self.degradation_mode != "clean":
+            has_occ = self.occlusion_ratio is not None and float(self.occlusion_ratio) > 0.0
+            if self.load_video and (self.degradation_mode != "clean" or has_occ):
                 video, audio_feat, _ = self.degradation(
                     video=video,
                     audio=audio_feat,

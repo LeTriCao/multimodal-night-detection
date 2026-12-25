@@ -288,6 +288,104 @@ def build_degraded_val_person_cache(
     return counts
 
 
+def build_occlusion_sweep_val_person_cache(
+    cfg: dict,
+    model,
+    ratios: Sequence[float] = (0.2, 0.4, 0.6, 0.8, 1.0),
+    device: str = "cuda:0",
+    batch_size: int = 64,
+    imgsz: int = 256,
+    conf: float = 0.15,
+    overwrite: bool = False,
+) -> Dict[str, int]:
+    """Run YOLOv8n directly on pure occluded `dev-test` 224x224 clips (`occ_020..occ_100`) for zero-leakage sweeps."""
+    deg_seed = int(cfg.get("degradation", {}).get("seed", cfg.get("seed", 42)))
+    ds_cfg = cfg.get("dataset", {})
+    root_dir = Path(ds_cfg.get("root_dir", "data/starss23"))
+    mean = tuple(ds_cfg.get("imagenet_mean", (0.485, 0.456, 0.406)))
+    std = tuple(ds_cfg.get("imagenet_std", (0.229, 0.224, 0.225)))
+
+    counts: Dict[str, int] = {}
+    for ratio in ratios:
+        r_f = float(ratio)
+        if r_f <= 0.0:
+            continue
+        subdir = f"occ_{int(round(r_f * 100.0)):03d}"
+        out_dir = root_dir / "_cache" / "person_prior_boxes" / subdir
+        out_dir.mkdir(parents=True, exist_ok=True)
+
+        cfg_rgb = dict(cfg)
+        cfg_rgb["dataset"] = dict(ds_cfg, use_person_prior=False)
+        ds = SyncDataset(
+            cfg=cfg_rgb,
+            split="val",
+            degradation_mode="clean",
+            occlusion_ratio=r_f,
+            dummy_mode=False,
+            deterministic_degradation=True,
+            load_video=True,
+            load_audio=False,
+        )
+
+        by_clip: Dict[str, List[int]] = {}
+        for idx, entry in enumerate(ds.clips):
+            by_clip.setdefault(entry["clip_id"], []).append(idx)
+
+        written = 0
+        for rec_idx, (clip_id, indices) in enumerate(
+            tqdm(sorted(by_clip.items()), desc=f"YOLOv8n val [{subdir}]")
+        ):
+            out_path = out_dir / f"{clip_id}_s{deg_seed}.pt"
+            if out_path.exists() and not overwrite:
+                written += 1
+                continue
+
+            if rec_idx > 0 and rec_idx % 10 == 0:
+                _thermal_guard()
+
+            rec_map: Dict[int, List[torch.Tensor]] = {}
+            pending_keys: List[int] = []
+            pending_imgs: List[np.ndarray] = []
+
+            for idx in indices:
+                item = ds[idx]
+                vid_01 = unnormalize_imagenet(item["video"][:, :3], mean, std)
+                arr = (vid_01.permute(0, 2, 3, 1).numpy() * 255.0).clip(0, 255).astype(np.uint8)
+                for f_i in range(arr.shape[0]):
+                    pending_imgs.append(cv2.cvtColor(arr[f_i], cv2.COLOR_RGB2BGR))
+                pending_keys.append(int(idx))
+
+                if len(pending_imgs) >= batch_size:
+                    boxes_all = _extract_person_boxes_batch(
+                        model, pending_imgs, imgsz=imgsz, conf=conf, device=device
+                    )
+                    offset = 0
+                    for k_idx in pending_keys:
+                        rec_map[k_idx] = boxes_all[offset : offset + ds.num_frames]
+                        offset += ds.num_frames
+                    pending_imgs.clear()
+                    pending_keys.clear()
+
+            if pending_imgs:
+                boxes_all = _extract_person_boxes_batch(
+                    model, pending_imgs, imgsz=imgsz, conf=conf, device=device
+                )
+                offset = 0
+                for k_idx in pending_keys:
+                    rec_map[k_idx] = boxes_all[offset : offset + ds.num_frames]
+                    offset += ds.num_frames
+                pending_imgs.clear()
+                pending_keys.clear()
+
+            tmp_path = out_path.with_suffix(".pt.tmp")
+            torch.save(rec_map, tmp_path)
+            tmp_path.replace(out_path)
+            written += 1
+
+        counts[subdir] = written
+    return counts
+
+
 def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Build offline YOLOv8n Person Spatial Prior caches on D:.")
     parser.add_argument("--config", type=str, default="configs/dataset.yaml", help="Dataset config.")
@@ -296,6 +394,8 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser.add_argument("--batch-size", type=int, default=32)
     parser.add_argument("--conf", type=float, default=0.15)
     parser.add_argument("--skip-degraded-val", action="store_true", help="Only build clean MP4 cache.")
+    parser.add_argument("--occlusion-sweep", action="store_true", help="Also build pure occlusion sweep caches (occ_020..occ_100).")
+    parser.add_argument("--only-occlusion-sweep", action="store_true", help="Only build pure occlusion sweep caches.")
     parser.add_argument("--overwrite", action="store_true", help="Rebuild existing caches.")
     return parser.parse_args(argv)
 
@@ -306,26 +406,38 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     with prevent_system_sleep():
         model = _load_yolo_model(args.weights)
 
-        n_clean = build_clean_mp4_person_cache(
-            cfg=cfg,
-            model=model,
-            device=args.device,
-            batch_size=args.batch_size,
-            conf=args.conf,
-            overwrite=args.overwrite,
-        )
-        print(f"[DONE] Clean YOLOv8n person box cache: {n_clean} recordings.")
-
-        if not args.skip_degraded_val:
-            deg_counts = build_degraded_val_person_cache(
+        if not args.only_occlusion_sweep:
+            n_clean = build_clean_mp4_person_cache(
                 cfg=cfg,
                 model=model,
                 device=args.device,
-                batch_size=max(20, args.batch_size),
+                batch_size=args.batch_size,
                 conf=args.conf,
                 overwrite=args.overwrite,
             )
-            print(f"[DONE] Degraded val YOLOv8n person box caches (zero leakage): {deg_counts}")
+            print(f"[DONE] Clean YOLOv8n person box cache: {n_clean} recordings.")
+
+            if not args.skip_degraded_val:
+                deg_counts = build_degraded_val_person_cache(
+                    cfg=cfg,
+                    model=model,
+                    device=args.device,
+                    batch_size=max(20, args.batch_size),
+                    conf=args.conf,
+                    overwrite=args.overwrite,
+                )
+                print(f"[DONE] Degraded val YOLOv8n person box caches (zero leakage): {deg_counts}")
+
+        if args.occlusion_sweep or args.only_occlusion_sweep:
+            occ_counts = build_occlusion_sweep_val_person_cache(
+                cfg=cfg,
+                model=model,
+                device=args.device,
+                batch_size=max(40, args.batch_size),
+                conf=args.conf,
+                overwrite=args.overwrite,
+            )
+            print(f"[DONE] Pure occlusion-sweep YOLOv8n person box caches (zero leakage): {occ_counts}")
 
 
 if __name__ == "__main__":

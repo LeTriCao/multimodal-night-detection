@@ -65,8 +65,19 @@ def _load_branch_warm_start(
         sub_sd = {k[len(prefix) :]: v for k, v in sd.items() if k.startswith(prefix)}
         if not sub_sd:
             raise ValueError(f"No '{prefix}*' weights found in warm-start checkpoint: {ckpt_path}")
-        branch_mod.load_state_dict(sub_sd, strict=True)
-        print(f"[WARM-START] Loaded {branch_name} ({len(sub_sd)} tensors) from {ckpt_path}")
+        strict_load = bool(warm_cfg.get("strict", True))
+        if strict_load:
+            branch_mod.load_state_dict(sub_sd, strict=True)
+            print(f"[WARM-START] Loaded {branch_name} ({len(sub_sd)} tensors) from {ckpt_path}")
+        else:
+            cur_sd = branch_mod.state_dict()
+            compatible = {k: v for k, v in sub_sd.items() if k in cur_sd and cur_sd[k].shape == v.shape}
+            skipped = [k for k in sub_sd if k not in compatible]
+            branch_mod.load_state_dict(compatible, strict=False)
+            print(
+                f"[WARM-START] Loaded {branch_name} ({len(compatible)}/{len(sub_sd)} matching tensors; "
+                f"skipped {len(skipped)} mismatched) from {ckpt_path}"
+            )
 
 
 def _build_optimizer(model: MultimodalSystem, train_cfg: Dict[str, Any]) -> torch.optim.Optimizer:

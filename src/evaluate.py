@@ -205,10 +205,11 @@ def evaluate_all_scenarios(
                 # 0% occlusion is mathematically identical to already-evaluated `clean`
                 occlusion_sweep[f"{float(ratio):.1f}"] = copy.deepcopy(scenario_results["clean"])
                 continue
+            # Pure progressive person occlusion (0% -> 100%) on clean optics without motion-blur jump at 20%
             ds_occ = SyncDataset(
                 cfg=cfg,
                 split="val",
-                degradation_mode="blur_occlusion" if float(ratio) > 0.0 else "clean",
+                degradation_mode="clean",
                 occlusion_ratio=float(ratio),
                 dummy_mode=dummy_mode,
                 deterministic_degradation=True,
