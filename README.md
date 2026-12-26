@@ -1,4 +1,4 @@
-# Multimodal Nighttime Person Localization & Self-Healing RGB Tampering Defense
+# Multimodal Nighttime Person Localization & Self-Healing RGB Tampering Defense.
 
 Real-time **360° Equirectangular RGB Video + 4-Channel First-Order Ambisonics (FOA) Audio** persons detection, 3D direction-of-arrival (DOA) localization, and cross-modal camera tampering defense system built on **Audio-Visual Quality-Aware Gated Fusion (`AV-QAGF`)** and **Causal Dual-Cue Self-Healing Failover**.
 
