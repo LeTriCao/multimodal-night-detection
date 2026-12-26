@@ -7,12 +7,21 @@ torchaudio>=2.1.0
 opencv-python>=4.8.0
 numpy>=1.24.0
 soundfile>=0.12.1
+pillow>=10.0.0
+ultralytics>=8.1.0
 
-# Configuration, Metrics & Utilities
+# Configuration, Metrics, Statistics & Plotting
 pyyaml>=6.0
 scikit-learn>=1.3.0
+scipy>=1.11.0
 tqdm>=4.66.0
 matplotlib>=3.8.0
+
+# Interactive Web Demo & API
+fastapi>=0.115.0
+uvicorn>=0.30.0
+python-multipart>=0.0.9
+httpx>=0.27.0
 
 # Testing
 pytest>=7.4.0

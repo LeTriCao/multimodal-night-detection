@@ -93,14 +93,15 @@ multimodal-night-detection/
 │   ├── modalities/          # 5-ch ResNet18+CoordConv, FOA CRNN, ResNet-Conformer
 │   ├── fusion/              # Late/Concat/Soft-Gated, Explicit Gate, AV-QAGF, Cross-Attn/FiLM/Evidential
 │   ├── security/            # 7-Attack simulator, Causal Dual-Cue Detector, Self-Healing evaluator
+│   ├── demo/                # Real-time Web Demo engine, 2.0s FOA windowing, live YOLOv8n external upload
 │   ├── utils/               # Cross-platform system power / anti-idle-sleep guard
 │   ├── losses.py            # ACCDOA + Quality Supervision + Label-Blind Modality Dropout
 │   ├── metrics.py           # DCASE SELD F1@20°, Precision, Recall, LE°
 │   ├── train.py             # Two-Stage Warm-Start AMP float16 trainer with atomic resume
 │   └── evaluate.py          # Deterministic 4-scenario & pure zero-leakage occlusion-sweep evaluator
 ├── results/                 # Verified JSON evaluations, 3-seed summaries, significance & streaming logs
-├── scripts/                 # Dataset setup, caches, multiseed runner, recording significance, streaming & plots
-├── tests/                   # 89 dummy-tensor unit tests covering invariants, causality & zero leakage
+├── scripts/                 # Dataset setup, caches, multiseed, significance, streaming, plots, Web Demo & MP4 renderer
+├── tests/                   # 96 dummy-tensor unit tests covering invariants, causality, zero leakage & Web Demo
 ├── notebooks/               # Cloud GPU runner
 └── requirements.txt
 ```
@@ -118,7 +119,7 @@ uv pip install torch torchvision torchaudio --index-url https://download.pytorch
 uv pip install -r requirements.txt
 ```
 
-### Run Unit Test Suite (89 Tests, No Dataset Needed)
+### Run Unit Test Suite (96 Tests, No Dataset Needed)
 ```powershell
 pytest -v
 ```
@@ -151,4 +152,15 @@ python -m src.security.eval_security --config configs/q2_b_security.yaml --seeds
 
 # Causal Streaming & Live 100 ms Incremental Step Latency Benchmark (+YOLOv8n FP16 + Causal DSP)
 python -m scripts.benchmark_streaming --detector-ckpt checkpoints/B1_Security_Causal/s42/dual_cue_seen.pt --causal-security-eval results/phase_b2_causal_security_s42.json --output-json results/phase_b2_streaming.json
+```
+
+### Interactive 360° Web Demo & H.264 Video Renderer
+Launch the lightweight bilingual (`VI / EN`) FastAPI + Uvicorn telemetry dashboard (`http://127.0.0.1:7860`) featuring curated STARSS23 `dev-test` presets, live side-by-side **No Failover vs. AV-QAGF + Dual-Cue Self-Healing** comparison across all 4 adverse scenarios and 7 RGB attacks, real-time AI explanations, 1-click H.264 MP4 export, and **External Video Upload** (Mode 1: 360° `.mp4` + 4-channel FOA `.wav` [+ optional `.csv`]; Mode 2: standalone `.mp4` via live `YOLOv8n` tracking + transparent simulated FOA):
+
+```powershell
+# Launch live interactive Web Demo (auto-opens browser; add --no-browser for headless or --dummy without dataset)
+python -m scripts.run_demo --host 127.0.0.1 --port 7860
+
+# Render a standalone 4-stage ~19s H.264/AVC1 showcase video (Clean -> Blur+Occ -> Spatial Redirection -> Recovery)
+python -m scripts.render_demo_video --mode showcase --output outputs/demo_showcase_20s.mp4
 ```
